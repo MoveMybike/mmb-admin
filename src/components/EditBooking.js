@@ -46,6 +46,9 @@ const PRICE_COMPONENTS = [
   ["doordelCharge", "Door Delivery Charge"],
   ["damageCharge", "Damage Charge"],
 ];
+// Flat store discount, subtracted from the sum of PRICE_COMPONENTS before GST.
+const DISCOUNT_FIELD = ["discountAmount", "Store Discount"];
+const ALL_PRICE_FIELDS = [...PRICE_COMPONENTS, DISCOUNT_FIELD];
 
 // Deep-ish clone so edits don't mutate the table row until save succeeds.
 const cloneBooking = (row) => ({
@@ -163,7 +166,7 @@ const EditBooking = ({ row, onUpdated }) => {
       priceDetails: null,
     };
 
-    const priceChanged = PRICE_COMPONENTS.some(
+    const priceChanged = ALL_PRICE_FIELDS.some(
       ([k]) => norm(form.priceDetails?.[k]) !== norm(row.priceDetails?.[k]));
     const routeOrServiceChanged = payload.fromLocation !== null || payload.toLocation !== null
       || pickupChanged || deliveryChanged;
@@ -171,7 +174,7 @@ const EditBooking = ({ row, onUpdated }) => {
     // (or the route / service type) changes.
     if (priceChanged || routeOrServiceChanged) {
       payload.priceDetails = Object.fromEntries(
-        PRICE_COMPONENTS.map(([k]) => [k, norm(form.priceDetails?.[k])]));
+        ALL_PRICE_FIELDS.map(([k]) => [k, norm(form.priceDetails?.[k])]));
     }
 
     const fail = (message, tabIndex) => {
@@ -202,10 +205,16 @@ const EditBooking = ({ row, onUpdated }) => {
       return fail('Delivery street and city are required for door delivery', 2);
     }
     if (payload.priceDetails) {
-      const bad = PRICE_COMPONENTS.find(([k]) => !/^\d+$/.test(norm(form.priceDetails?.[k])));
+      const bad = ALL_PRICE_FIELDS.find(([k]) => !/^\d+$/.test(norm(form.priceDetails?.[k])));
       if (bad) return fail(`${bad[1]} must be a whole number of zero or more`, 3);
+      const chargeTotal = PRICE_COMPONENTS.reduce(
+        (sum, [k]) => sum + Number(norm(form.priceDetails?.[k])), 0);
+      const discount = Number(norm(form.priceDetails?.[DISCOUNT_FIELD[0]]));
+      if (discount > chargeTotal) {
+        return fail(`Store Discount cannot exceed the charge total (${chargeTotal})`, 3);
+      }
       payload.priceDetails = Object.fromEntries(
-        PRICE_COMPONENTS.map(([k]) => [k, Number(norm(form.priceDetails?.[k]))]));
+        ALL_PRICE_FIELDS.map(([k]) => [k, Number(norm(form.priceDetails?.[k]))]));
     }
 
     // contactCustomerPickup is a modifier, not a change on its own.
@@ -397,6 +406,12 @@ const EditBooking = ({ row, onUpdated }) => {
                   disabled={!canEditPrice || !priceEditable} />
               </div>
             ))}
+            <div className="form-group col-md-3">
+              <TextField fullWidth variant="standard" margin="normal" type="number" label={DISCOUNT_FIELD[1]}
+                value={form.priceDetails?.[DISCOUNT_FIELD[0]] ?? ''}
+                onChange={(e) => setNested('priceDetails', DISCOUNT_FIELD[0], e.target.value)}
+                disabled={!canEditPrice || !priceEditable} />
+            </div>
             <div className="form-group col-md-3">
               <TextField fullWidth variant="standard" margin="normal" label="Tax Amount (calculated)"
                 value={form.priceDetails?.taxamt ?? ''} disabled />

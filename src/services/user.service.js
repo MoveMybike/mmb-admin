@@ -142,7 +142,7 @@ updateFromCities(data) {
  
   approveEnqiry(enqId, enqStatus){
 
-    return axios.post(API_URL + 'apporvenquirey',null, { headers: {Authorization: 'Bearer ' + user.jwt},
+    return axios.post(API_URL + 'apporvenquiry',null, { headers: {Authorization: 'Bearer ' + user.jwt},
       params: {
         approveStatus: enqStatus,
         enquiryID: enqId

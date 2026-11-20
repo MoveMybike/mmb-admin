@@ -36,7 +36,9 @@ const CARDS = [
     label: "In Transit",
     status: STATUS.IT,
     keys: ["inTransit", "transit"],
-    roles: ["ROLE_ADMIN", "ROLE_OPERATOR"],
+    // Visible to everyone: ADMIN/OPERATOR see the global total, a city-scoped
+    // caller (CITY_MANAGER/BOOKING_AGENT) sees shipments transiting either out
+    // of or into their own city (fromLocation OR toLocation).
   },
   {
     label: "Out for Delivery",
@@ -52,7 +54,7 @@ const CARDS = [
 ];
 
 // Statuses a City Manager may view (mirrors the backend's CITY_MANAGER_VIEW_STATUSES).
-const CITY_MANAGER_STATUSES = [STATUS.RP, STATUS.SH, STATUS.DH, STATUS.OD];
+const CITY_MANAGER_STATUSES = [STATUS.RP, STATUS.SH, STATUS.DH, STATUS.OD, STATUS.IT];
 
 const readStoredRoles = () => {
   try {
