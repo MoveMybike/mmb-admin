@@ -1,378 +1,383 @@
-import React, { useState, useEffect } from 'react';
-import DataTable from 'react-data-table-component';
-import { Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, TextField, Box, InputLabel, FormControl, CircularProgress, FormControlLabel, DialogContentText, Switch } from "@mui/material";
+import React, { useContext, useState } from 'react';
+import {
+  Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, TextField,
+  InputLabel, FormControl, FormHelperText, FormControlLabel, Switch, Alert, Snackbar,
+  InputAdornment, CircularProgress,
+} from "@mui/material";
 import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
-import dayjs, { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
-import moment from 'moment';
 import "../App.css";
-import axios from "axios";
 import CustomSelect from './SelectComponent';
-import {
-  UserContext,
-  UserDispatchContext,
-} from "../Context/MyContext";
-import { useContext } from "react";
+import { UserContext, UserDispatchContext, newBookingDefaults } from "../Context/MyContext";
+import { BOOKING_TYPES, bookingTypeInfo, toAmount, GST_RATE } from "../utils/bookingPrice";
+import { getLoggedInUserName } from "../utils/currentUser";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/; // accepts .in, .co.in, .io, .com …
+const MOBILE_RE = /^[6-9]\d{9}$/;                 // Indian mobile: 10 digits starting 6–9
+const ZIP_RE = /^\d{6}$/;
+
+const PICKUP_ADDRESS_FIELDS = [
+  ["streetDoorpick", "Street"],
+  ["cityDoorpick", "City"],
+  ["stateDoorpick", "State"],
+  ["zipDoorpick", "Zip"],
+];
+const DELIVERY_ADDRESS_FIELDS = [
+  ["streetDoordel", "Street"],
+  ["cityDoordel", "City"],
+  ["stateDoordel", "State"],
+  ["zipDoordel", "Zip"],
+];
+
+const trim = (v) => (v === undefined || v === null ? '' : String(v).trim());
+const isOtherCity = (id) => id === 0;
+const formatAmount = (n) => toAmount(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
 const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
-  const userDetails = React.useContext(UserContext);
+  const userDetails = useContext(UserContext);
   const setUserDetails = useContext(UserDispatchContext);
-  const [enqDialogOpen, setEnqDialogOpen] = useState(false);
-  const defaultError = {
-    mobileError: null,
-    nameError: null,
-    emailError: null,
-    fromCityError: null,
-    toCityError: null,
-    otherToCityError: null,
-    otherFromCityError: null,
-    dateError: null,
-    bookType: null,
-    serviceTypeError: null
-  }
-  const [defaultState, setDefaultState] = useState(defaultError);
+  const [open, setOpen] = useState(false);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [toast, setToast] = useState('');
 
-  const handleChange = (e) => {
-    if (e.target.name === 'totalCharges') {
-      setUserDetails((prevState) => ({
-        ...prevState,
-        priceDetails: {
-          ...prevState.priceDetails,
-          totalCharges: e.target.value
-        },
-      }));
-    } else {
-      const updateItem = {
-        ...userDetails,
-        [e.target.name]: e.target.value,
-      };
-      setUserDetails(updateItem);
+  const isBooking = bType === 'booking' || bType === 'cBooking';
+  const type = bookingTypeInfo(userDetails.serviceType);
+  const price = userDetails.priceDetails || {};
+  const fromOther = isOtherCity(userDetails.fromCityId);
+  const toOther = isOtherCity(userDetails.toCityId);
+  const bothKnownCities = !!(userDetails.fromCityId && userDetails.toCityId);
+  const noRoutePrice = bothKnownCities && toAmount(price.frieghtCharges) === 0;
+  // The total is typed in by hand when the route has no listed price ("Other" city or none found).
+  const manualPrice = fromOther || toOther || noRoutePrice;
+
+  const clearError = (...keys) => setErrors((e) => {
+    if (!keys.some((k) => e[k])) return e;
+    const next = { ...e };
+    keys.forEach((k) => delete next[k]);
+    return next;
+  });
+
+  const setField = (name, value) => {
+    setUserDetails((prev) => ({ ...prev, [name]: value }));
+    clearError(name);
+  };
+  const setAddress = (group, name, value) => {
+    setUserDetails((prev) => ({ ...prev, [group]: { ...(prev[group] || {}), [name]: value } }));
+    clearError(name);
+  };
+  const setManualTotal = (value) => {
+    setUserDetails((prev) => ({
+      ...prev,
+      priceDetails: { ...prev.priceDetails, totalCharges: value === '' ? '' : Number(value) },
+    }));
+    clearError('totalCharges');
+  };
+
+  const handleOpen = () => {
+    // A date left over from an earlier session can be in the past: start from today.
+    setUserDetails((prev) => {
+      const d = dayjs(prev.bookingDate);
+      return !d.isValid() || d.isBefore(dayjs(), 'day') ? { ...prev, bookingDate: new Date() } : prev;
+    });
+    setErrors({});
+    setSaveError('');
+    setOpen(true);
+  };
+
+  const handleClose = () => {
+    if (saving) return;
+    setOpen(false);
+    setUserDetails(newBookingDefaults());
+    setErrors({});
+    setSaveError('');
+  };
+
+  const validate = () => {
+    const e = {};
+    const fromName = trim(userDetails.fromLocation);
+    const toName = trim(userDetails.toLocation);
+
+    if (userDetails.fromCityId === undefined || userDetails.fromCityId === null || !fromName) {
+      e.fromLocation = 'Select the From city';
+    } else if (fromOther && (!fromName || fromName === 'Other')) {
+      e.otherFromLocation = 'Enter the From city name';
+    }
+    if (userDetails.toCityId === undefined || userDetails.toCityId === null || !toName) {
+      e.toLocation = 'Select the To city';
+    } else if (toOther && (!toName || toName === 'Other')) {
+      e.otherToLocation = 'Enter the To city name';
+    }
+    if (!e.fromLocation && !e.toLocation && !e.otherFromLocation && !e.otherToLocation
+        && fromName.toLowerCase() === toName.toLowerCase()) {
+      e.toLocation = 'To city must be different from the From city';
     }
 
-  };
-  const handleDate = (e) => {
-    const updateItem = {
-      ...userDetails,
-      bookingDate: e,
+    const date = dayjs(userDetails.bookingDate);
+    if (!userDetails.bookingDate || !date.isValid()) e.bookingDate = 'Select the booking date';
+    else if (date.isBefore(dayjs(), 'day')) e.bookingDate = 'Booking date cannot be in the past';
+
+    if (!trim(userDetails.senderName)) e.senderName = 'Enter the sender name';
+    if (!MOBILE_RE.test(trim(userDetails.senderMobileNumber))) {
+      e.senderMobileNumber = 'Enter a 10-digit mobile number starting with 6, 7, 8 or 9';
     }
-    setUserDetails(updateItem);
+    if (!EMAIL_RE.test(trim(userDetails.senderEmail))) e.senderEmail = 'Enter a valid email address';
+    if (!type) e.serviceType = 'Select the booking type';
+
+    if (type?.doorPickup && trim(userDetails.fromAdress?.zipDoorpick)
+        && !ZIP_RE.test(trim(userDetails.fromAdress.zipDoorpick))) {
+      e.zipDoorpick = 'Zip must be 6 digits';
+    }
+    if (type?.doorDelivery && trim(userDetails.toAdress?.zipDoordel)
+        && !ZIP_RE.test(trim(userDetails.toAdress.zipDoordel))) {
+      e.zipDoordel = 'Zip must be 6 digits';
+    }
+    if (manualPrice && !(toAmount(price.totalCharges) > 0)) {
+      e.totalCharges = 'Enter the total price for this route';
+    }
+
+    setErrors(e);
+    return Object.keys(e).length === 0;
   };
-  const handleEnqSubmit = async () => {
+
+  // Same body as before, with clean values: trimmed text and the booking date as a plain
+  // YYYY-MM-DD (a Date object is sent as UTC, which in India is the previous day).
+  const buildPayload = () => ({
+    ...userDetails,
+    senderName: trim(userDetails.senderName),
+    senderEmail: trim(userDetails.senderEmail),
+    senderMobileNumber: trim(userDetails.senderMobileNumber),
+    fromLocation: trim(userDetails.fromLocation),
+    toLocation: trim(userDetails.toLocation),
+    bikeNumber: trim(userDetails.bikeNumber) || null,
+    bikeCC: trim(userDetails.bikeCC) || null,
+    bookingDate: dayjs(userDetails.bookingDate).format('YYYY-MM-DD'),
+  });
+
+  const handleSubmit = async () => {
+    if (saving) return; // guards against a double click creating two bookings
+    setSaveError('');
     if (!validate()) return;
+    const payload = buildPayload();
     try {
+      setSaving(true);
       if (bType === 'booking') {
         // Add booking from the All Bookings page -> POST /addbooking
-        const created = await userService.addBooking(userDetails);
-        alert("Booking added Sucessfully");
-        handleEnqClose();
-        if (onAdded) {
-          onAdded(created);
-        } else {
-          window.location.reload();
-        }
+        const created = await userService.addBooking(payload);
+        setOpen(false);
+        setUserDetails(newBookingDefaults());
+        setToast('Booking added successfully');
+        if (onAdded) onAdded(created);
+        else window.location.reload();
         return;
       }
       if (bType === 'cBooking') {
-        await userService.convertBooking(userDetails);
+        await userService.convertBooking(payload);
       } else {
-        await userService.addEnquiry(userDetails);
+        // POST /v1/admin/addeq: the enquiry price goes in enqPrice, and the signed-in admin
+        // is recorded as the creator and last updater.
+        const userName = getLoggedInUserName();
+        await userService.addEnquiry({
+          ...payload,
+          enqPrice: toAmount(payload.priceDetails?.totalCharges),
+          ...(userName ? { createdBy: userName, updatedBy: userName, lastUpdatedBy: userName } : {}),
+        });
       }
-      alert("Booking added Sucessfully");
-      window.location.reload();
+      setOpen(false);
+      setUserDetails(newBookingDefaults());
+      setToast(isBooking ? 'Booking added successfully' : 'Enquiry added successfully');
+      // These pages have no in-place update yet: reload once the message has been seen.
+      setTimeout(() => window.location.reload(), 1500);
     } catch (error) {
       console.error("Failed to add booking", error);
-      alert(getFriendlyErrorMessage(error, "Failed to add booking. Please try again."));
+      // Keep the dialog open with everything entered.
+      setSaveError(getFriendlyErrorMessage(error, "Failed to add booking. Please try again."));
+    } finally {
+      setSaving(false);
     }
   };
-  const validate = () => {
-    let emailError = "";
-    let fromCityError = "";
-    let toCityError = "";
-    let mobileError = "";
-    let nameError = "";
-    let otherFromCityError = "";
-    let otherToCityError = "";
-    let serviceTypeError = "";
-    const reg = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{3})+$/;
-    const pattern = new RegExp(/^[0-9\b]+$/);
-    if (
-      userDetails.serviceType === "" ||
-      userDetails.serviceType === undefined ||
-      userDetails.serviceType === "select"
-    ) {
-      serviceTypeError = "Please select Booking Type";
-    }
-    if (
-      userDetails.fromLocation === "" ||
-      userDetails.fromLocation === undefined ||
-      userDetails.fromLocation === "select" ||
-      (userDetails.fromLocation === userDetails.toLocation)
-    ) {
-      fromCityError = "Please select from location";
-    }
-    if (
-      userDetails.toLocation === "" ||
-      userDetails.toLocation === undefined ||
-      userDetails.toLocation === "select"
-    ) {
-      toCityError = "Please select to location";
-    }
-    if (
-      userDetails.fromLocation === 'Other' && userDetails.fromCityId === 0
-    ) {
-      otherFromCityError = "Please enter other location";
-    }
-    if (
-      userDetails.toLocation === "Other" && userDetails.toCityId === 0
-    ) {
-      otherToCityError = "Please enter other location";
-    }
-    if (
-      userDetails.senderEmail === "" ||
-      userDetails.senderEmail === undefined ||
-      reg.test(userDetails.senderEmail) === false
-    ) {
-      emailError = "Please enter Email";
-    }
-    if (
-      userDetails.senderMobileNumber === "" ||
-      userDetails.senderMobileNumber === undefined ||
-      pattern.test(userDetails.senderMobileNumber) === false ||
-      userDetails.senderMobileNumber.length !== 10
-    ) {
-      mobileError = "Please enter Mobile Number";
-    }
-    if (userDetails.senderName === "" || userDetails.senderName === undefined) {
-      nameError = "Please enter Name";
-    }
 
-    if (
-      mobileError ||
-      emailError ||
-      nameError ||
-      fromCityError ||
-      toCityError ||
-      otherFromCityError ||
-      otherToCityError ||
-      serviceTypeError
-    ) {
-      setDefaultState({
-        mobileError,
-        emailError,
-        nameError,
-        fromCityError,
-        toCityError,
-        otherFromCityError,
-        otherToCityError,
-        serviceTypeError
-      });
-      return false;
-    }
-    return true;
-  };
-  const handleEnqClose = () => {
-    setEnqDialogOpen(false);
-    setUserDetails({
-      bookingDate: new Date(),
-      priceDetails: {
-        totalCharges: 0,
-        frieghtCharges: 0,
-        taxamt: 0
-      },
-      serviceType: ''
-    });
-    setDefaultState(defaultError)
-  }
-  console.log(userDetails)
-  
+  const err = (key) => (errors[key] ? { error: true, helperText: errors[key] } : {});
+
+  const addressFields = (title, group, fields) => (
+    <>
+      <div className="col-12 mt-3"><b>{title}</b>
+        <span className="text-muted" style={{ fontSize: 13 }}> (leave blank to contact the customer for it)</span>
+      </div>
+      {fields.map(([name, label]) => {
+        const isZip = name.startsWith('zip');
+        return (
+          <div className="form-group col-md-3" key={name}>
+            <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
+              value={userDetails[group]?.[name] ?? ''}
+              inputProps={isZip ? { inputMode: 'numeric', maxLength: 6 } : undefined}
+              onChange={(e) => setAddress(group, name, isZip ? e.target.value.replace(/\D/g, '') : e.target.value)}
+              {...err(name)} />
+          </div>
+        );
+      })}
+    </>
+  );
+
   return (
     <>
-      <Button className='btnRed' onClick={() => setEnqDialogOpen(true)} style={{ left: "90%" }}>ADD</Button>
-      <Dialog
-        fullWidth
-        variant="standard"
-        maxWidth={'xs'}
-        open={enqDialogOpen}
-      >
-        <DialogTitle>Add Booking {bType === 'booking' || bType === 'cBooking' ? null : 'Enquiry'}</DialogTitle>
-        <DialogContent className='mt-4'>
-          {/* <DialogContentText>
-            You can set my maximum width and whether to adapt or not.
-          </DialogContentText> */}
-
+      <Button className='btnRed' onClick={handleOpen}>ADD</Button>
+      <Dialog fullWidth maxWidth="md" open={open} onClose={handleClose}>
+        <DialogTitle>{isBooking ? 'Add Booking' : 'Add Booking Enquiry'}</DialogTitle>
+        <DialogContent className='mt-2'>
           <div className="row">
-            <div className="form-group col-md-6">
-              <CustomSelect
-                name="fromCityId"
-                options={fdata}
-                inval={userDetails.fromCityId}
-                fieldtype={"fromCityId"}
-                value1={"fromLocation"}
-                sh={"fromCityShortCode"}
-              />
-              {defaultState.fromCityError ? <span className="text-danger">
-                {defaultState.fromCityError}
-              </span> : null
-              }
+            {/* Route and date */}
+            <div className="form-group col-md-4">
+              <CustomSelect options={fdata} fieldtype="fromCityId" value1="fromLocation" sh="fromCityShortCode"
+                error={errors.fromLocation} onPicked={() => clearError('fromLocation', 'toLocation')} />
             </div>
-            <div className="form-group col-md-6">
-              <CustomSelect
-                name="toCityId"
-                options={tdata}
-                inval={userDetails.toCityId}
-                fieldtype={"toCityId"}
-                value1={"toLocation"}
-                sh={"toCityShortcode"}
-              />
-              {defaultState.toCityError ? <span className="text-danger">
-                {defaultState.toCityError}
-              </span> : null
-              }
+            <div className="form-group col-md-4">
+              <CustomSelect options={tdata} fieldtype="toCityId" value1="toLocation" sh="toCityShortcode"
+                error={errors.toLocation} onPicked={() => clearError('toLocation')} />
             </div>
-            {userDetails.fromCityId === 0 ?
-              <div className="form-group col-md-6">
-                <TextField
-                  fullWidth
-                  variant="standard"
-                  label="Other From City"
-                  name="fromLocation"
-                  value={userDetails.fromLocation !== 'Other' ? userDetails.fromLocation : ''}
-                  onChange={handleChange}
-                  margin="normal"
-                  autoComplete='off'
-                  focused
-                />
-                <span className="text-danger">
-                  {defaultState.otherFromCityError}
-                </span>
-              </div>
-              : null}
-            {userDetails.toCityId === 0 ?
-              <div className="form-group col-md-6">
-                <TextField
-                  fullWidth
-                  variant="standard"
-                  label="Other To City"
-                  name="toLocation"
-                  value={userDetails.toLocation !== 'Other' ? userDetails.toLocation : ''}
-                  onChange={handleChange}
-                  margin="normal"
-                  autoComplete='off'
-                  focused
-                />
-                <span className="text-danger">
-                  {defaultState.otherToCityError}
-                </span>
-              </div>
-              : null}
-            <div className="form-group col-md-6">
+            <div className="form-group col-md-4">
               <LocalizationProvider dateAdapter={AdapterDayjs}>
                 <DatePicker label="Booking Date"
-                  name="bookingDate"
-                  value={dayjs(userDetails.bookingDate)}
-                  onChange={handleDate}
-                  fieldtype={"bookingDate"}
+                  value={userDetails.bookingDate ? dayjs(userDetails.bookingDate) : null}
+                  onChange={(v) => setField('bookingDate', v)}
                   minDate={dayjs()}
-                  slotProps={{ textField: { variant: "standard" } }}
+                  format="DD/MM/YYYY"
+                  slotProps={{ textField: { variant: "standard", fullWidth: true, margin: 'normal', ...err('bookingDate') } }}
                 />
               </LocalizationProvider>
             </div>
-            <div className="col-md-6">
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Name"
-                name="senderName"
-                value={userDetails.senderName}
-                onChange={handleChange}
-                margin="normal"
-                autoComplete='off'
-                focused
-              />
-              <span className="text-danger">
-                {defaultState.nameError}
-              </span>
+            {fromOther ? (
+              <div className="form-group col-md-4">
+                <TextField fullWidth variant="standard" label="Other From City" margin="normal" autoComplete='off'
+                  value={userDetails.fromLocation !== 'Other' ? userDetails.fromLocation ?? '' : ''}
+                  onChange={(e) => { setField('fromLocation', e.target.value); clearError('otherFromLocation', 'toLocation'); }}
+                  {...err('otherFromLocation')} />
+              </div>
+            ) : null}
+            {toOther ? (
+              <div className="form-group col-md-4">
+                <TextField fullWidth variant="standard" label="Other To City" margin="normal" autoComplete='off'
+                  value={userDetails.toLocation !== 'Other' ? userDetails.toLocation ?? '' : ''}
+                  onChange={(e) => { setField('toLocation', e.target.value); clearError('otherToLocation', 'toLocation'); }}
+                  {...err('otherToLocation')} />
+              </div>
+            ) : null}
+
+            {/* Customer */}
+            <div className="form-group col-md-4">
+              <TextField fullWidth variant="standard" label="Sender Name" margin="normal" autoComplete='off'
+                value={userDetails.senderName ?? ''} onChange={(e) => setField('senderName', e.target.value)}
+                {...err('senderName')} />
             </div>
-            <div className="form-group col-md-6">
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Mobile Number"
-                name="senderMobileNumber"
-                value={userDetails.senderMobileNumber}
-                onChange={handleChange}
-                pattern="[6-9]{1}[0-9]{4}[0-9]{5}"
-                margin="normal"
-                autoComplete='off'
-                focused
-              />
-              <span className="text-danger">
-                {defaultState.mobileError}
-              </span>
+            <div className="form-group col-md-4">
+              <TextField fullWidth variant="standard" label="Mobile Number" margin="normal" autoComplete='off'
+                value={userDetails.senderMobileNumber ?? ''}
+                inputProps={{ inputMode: 'numeric', maxLength: 10 }}
+                onChange={(e) => setField('senderMobileNumber', e.target.value.replace(/\D/g, ''))}
+                {...err('senderMobileNumber')} />
             </div>
-            <div className="form-group col-md-6">
-              <FormControl fullWidth margin="normal" variant="standard" >
+            <div className="form-group col-md-4">
+              <TextField fullWidth variant="standard" label="Email" type="email" margin="normal" autoComplete='off'
+                value={userDetails.senderEmail ?? ''} onChange={(e) => setField('senderEmail', e.target.value)}
+                {...err('senderEmail')} />
+            </div>
+
+            {/* Bike and service */}
+            <div className="form-group col-md-4">
+              <TextField fullWidth variant="standard" label="Bike Number (optional)" margin="normal" autoComplete='off'
+                value={userDetails.bikeNumber ?? ''}
+                onChange={(e) => setField('bikeNumber', e.target.value.toUpperCase().replace(/\s+/g, ''))} />
+            </div>
+            <div className="form-group col-md-4">
+              <TextField fullWidth variant="standard" label="Bike CC (optional)" margin="normal" autoComplete='off'
+                value={userDetails.bikeCC ?? ''} inputProps={{ inputMode: 'numeric', maxLength: 4 }}
+                onChange={(e) => setField('bikeCC', e.target.value.replace(/\D/g, ''))} />
+            </div>
+            <div className="form-group col-md-4">
+              <FormControl fullWidth margin="normal" variant="standard" error={!!errors.serviceType}>
                 <InputLabel id="booking-type-label">Booking Type</InputLabel>
-                <Select
-                  labelId="booking-type-label"
-                  id="booking-type"
-                  name="serviceType"
-                  value={userDetails.serviceType || 'Select'}
-                  onChange={handleChange}
-                  focused
-                >
-                  <MenuItem value="1">Door-Door</MenuItem>
-                  <MenuItem value="4">Hub-Hub</MenuItem>
-                  <MenuItem value="2">Door-Hub</MenuItem>
-                  <MenuItem value="3">Hub-Door</MenuItem>
+                <Select labelId="booking-type-label" value={userDetails.serviceType || ''}
+                  onChange={(e) => setField('serviceType', e.target.value)}>
+                  {BOOKING_TYPES.map((t) => <MenuItem key={t.value} value={t.value}>{t.label}</MenuItem>)}
                 </Select>
+                {errors.serviceType ? <FormHelperText>{errors.serviceType}</FormHelperText> : null}
               </FormControl>
-              <span className="text-danger">
-                {defaultState.serviceTypeError}
-              </span>
             </div>
-            <div className="form-group col-md-6">
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Email"
-                name="senderEmail"
-                value={userDetails.senderEmail}
-                onChange={handleChange}
-                margin="normal"
-                autoComplete='off'
-                focused
-              />
-              <span className="text-danger">
-                {defaultState.emailError}
-              </span>
+            <div className="col-12 d-flex" style={{ gap: 16 }}>
+              <FormControlLabel label="Damage Scheme" control={
+                <Switch checked={userDetails.damageScheme === 'Y'}
+                  onChange={(e) => setField('damageScheme', e.target.checked ? 'Y' : 'N')} />} />
+              <FormControlLabel label="Assure Scheme" control={
+                <Switch checked={userDetails.assureScheme === 'Y'}
+                  onChange={(e) => setField('assureScheme', e.target.checked ? 'Y' : 'N')} />} />
             </div>
-            <Box sx={{ width: '250px' }} className="form-group col-md-6">
-              <TextField
-                fullWidth
-                label="Price"
-                name="totalCharges"
-                value={userDetails.priceDetails.totalCharges}
-                onChange={handleChange}
-                margin="normal"
-                disabled={userDetails.fromCityId === 0 || userDetails.toCityId === 0 ? false : true}
-                variant='standard'
-                focused
-                type='number'
-              />
-            </Box>
+
+            {/* Door addresses, only for the door legs of the chosen booking type */}
+            {type?.doorPickup ? addressFields('Pickup Address', 'fromAdress', PICKUP_ADDRESS_FIELDS) : null}
+            {type?.doorDelivery ? addressFields('Delivery Address', 'toAdress', DELIVERY_ADDRESS_FIELDS) : null}
+
+            {/* Price */}
+            <div className="col-12 mt-3"><b>Price</b></div>
+            {manualPrice ? (
+              <>
+                <div className="col-12">
+                  <Alert severity="info" sx={{ mt: 1 }}>
+                    {noRoutePrice
+                      ? 'No listed price for this route. Enter the total price (including GST).'
+                      : 'This route uses an "Other" city. Enter the total price (including GST).'}
+                  </Alert>
+                </div>
+                <div className="form-group col-md-4">
+                  <TextField fullWidth variant="standard" margin="normal" type="number" label="Total (incl. GST)"
+                    value={price.totalCharges ?? ''} onChange={(e) => setManualTotal(e.target.value)}
+                    InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+                    inputProps={{ min: 0 }} {...err('totalCharges')} />
+                </div>
+              </>
+            ) : bothKnownCities ? (
+              <div className="col-md-6">
+                <table className="table table-sm mt-2 mb-0">
+                  <tbody>
+                    <tr><td>Freight</td><td className="text-end">₹{formatAmount(price.frieghtCharges)}</td></tr>
+                    <tr>
+                      <td>Door service {type ? `(${type.label})` : ''}</td>
+                      <td className="text-end">₹{formatAmount(price.serviceCharge)}</td>
+                    </tr>
+                    <tr><td>GST ({GST_RATE * 100}%)</td><td className="text-end">₹{formatAmount(price.taxamt)}</td></tr>
+                    <tr><td><b>Total</b></td><td className="text-end"><b>₹{formatAmount(price.totalCharges)}</b></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="col-12 text-muted mt-1">Select both cities to see the price.</div>
+            )}
           </div>
+
+          {saveError && <Alert severity="error" sx={{ mt: 2 }}>{saveError}</Alert>}
+          {Object.keys(errors).length > 0 && (
+            <div className="text-danger mt-2">Fix the highlighted fields.</div>
+          )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={handleEnqSubmit} className="btnRed"> Submit </Button>
-          <Button onClick={handleEnqClose} className="btnRed-outlined">Close</Button>
+          <Button onClick={handleSubmit} className="btnRed" disabled={saving}
+            startIcon={saving ? <CircularProgress size={14} color="inherit" /> : null}>
+            {saving ? 'Saving...' : 'Submit'}
+          </Button>
+          <Button onClick={handleClose} className="btnRed-outlined" disabled={saving}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      <Snackbar open={!!toast} autoHideDuration={4000} onClose={() => setToast('')}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Alert severity="success" onClose={() => setToast('')} sx={{ width: '100%' }}>{toast}</Alert>
+      </Snackbar>
     </>
-  )
-}
+  );
+};
 
 export default AddEnquirypopup;

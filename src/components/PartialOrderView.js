@@ -9,11 +9,24 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import userService from "../services/user.service";
 import "../App.css";
 import AddEnquirypopup from './AddEnquirypopup';
-import { UserContext, UserDispatchContext } from '../Context/MyContext';
+import { UserContext, UserDispatchContext, newBookingDefaults } from '../Context/MyContext';
+import { calculateBookingPrice, toAmount } from '../utils/bookingPrice';
 import CustomSelect from './SelectComponent';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { ENQUIRY_STATUSES, ENQUIRY_STATUS_BY_CODE, ENQUIRY_CONVERTED } from '../constants/bookingStatus';
 
+
+// enqPrice as a number, or null when the enquiry has no price.
+const enqPriceNumber = (row) => {
+  const v = row?.enqPrice;
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+const formatEnqPrice = (row) => {
+  const n = enqPriceNumber(row);
+  return n === null ? '' : `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+};
 
 const PartialOrderView = ({
   bookdata,
@@ -73,15 +86,7 @@ const PartialOrderView = ({
   const [updatedValue, setUpdatedValue] = useState(priceData)
 
   const [selectedOption, setSelectedOption] = useState("");
-  const defaultCloseData = {
-    bookingDate: new Date(),
-    priceDetails: {
-      totalCharges: 0,
-      frieghtCharges: 0,
-      taxamt: 0
-    },
-    serviceType: ''
-  }
+  const defaultCloseData = newBookingDefaults();
 
   const handleUpdate = (bookingId, approveStatus) => {
     // Example of updating the row with new data
@@ -100,52 +105,46 @@ const PartialOrderView = ({
   }, []);
 
 
+  // Look up the freight whenever either city changes (both must be known cities).
   useEffect(() => {
-    fetchPriceDetails1();
-  }, [userDetails.fromCityId && userDetails.toCityId]);
+    let cancelled = false;
+    const { fromCityId, toCityId } = userDetails;
+    if (fromCityId && toCityId) {
+      userService.getFromAndToCitiesPrice(fromCityId, toCityId)
+        .then((data) => {
+          if (cancelled) return; // a newer city pair was picked meanwhile
+          const freight = toAmount(data);
+          setUserDetails((prevState) => ({
+            ...prevState,
+            // No listed price: clear the old route's totals so the user enters a fresh total.
+            priceDetails: freight > 0
+              ? { ...prevState.priceDetails, frieghtCharges: freight }
+              : { ...prevState.priceDetails, frieghtCharges: 0, serviceCharge: 0, taxamt: 0, totalCharges: 0 },
+          }));
+        })
+        .catch((error) => console.error('Failed to fetch price details:', error));
+    }
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userDetails.fromCityId, userDetails.toCityId]);
+
+  // Recalculate service charge, GST and total from freight + booking type.
+  // pickupType/deliveryType and the per-leg charges are kept exactly as they were sent before
+  // (the old `=== 1` number checks never matched the string booking type, so they were always 1 / 0).
   useEffect(() => {
-    totalAmountCal1();
-  }, [userDetails.serviceType, userDetails.priceDetails.frieghtCharges]);
+    if (!(userDetails.fromCityId && userDetails.toCityId)) return;
+    if (toAmount(userDetails.priceDetails.frieghtCharges) === 0) return; // total is entered by hand
+    const price = calculateBookingPrice(userDetails.priceDetails.frieghtCharges, userDetails.serviceType);
+    setUserDetails((prevState) => ({
+      ...prevState,
+      pickupType: 1,
+      deliveryType: 1,
+      priceDetails: { ...prevState.priceDetails, ...price, pickupCharge: 0, doordelCharge: 0 },
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userDetails.serviceType, userDetails.priceDetails.frieghtCharges,
+    userDetails.fromCityId, userDetails.toCityId]);
 
-  const fetchPriceDetails1 = async () => {
-    if (userDetails.fromCityId && userDetails.toCityId) {
-      try {
-        const data = await userService.getFromAndToCitiesPrice(userDetails.fromCityId, userDetails.toCityId);
-        setUserDetails((prevState) => ({
-          ...prevState,
-          priceDetails: {
-            ...prevState.priceDetails,
-            frieghtCharges: data
-          },
-        }));
-      } catch (error) {
-        console.error('Failed to fetch price details:', error);
-      }
-    }
-  }
-  const totalAmountCal1 = () => {
-    if (userDetails.fromCityId && userDetails.toCityId) {
-      const sType = userDetails.serviceType;
-      const serviceCharge = sType === '1' ? 1200 : sType === '2' || sType === '3' ? 600 : null;
-      const taxamt = (userDetails.priceDetails.frieghtCharges + serviceCharge) * 0.18;
-      setUserDetails((prevState) => ({
-        ...prevState,
-        pickupType: userDetails.serviceType ===1 || userDetails.serviceType ===2 ? 2 : 1,
-        deliveryType: userDetails.serviceType ===1 || userDetails.serviceType ===3 ? 2 : 1,
-        priceDetails: {
-          ...prevState.priceDetails,
-          serviceCharge,
-          frieghtCharges: userDetails.priceDetails.frieghtCharges,
-          totalCharges: userDetails.priceDetails.frieghtCharges + serviceCharge + taxamt,
-          taxamt,
-          pickupCharge: userDetails.serviceType ===1 || userDetails.serviceType ===2 ? 600 : 0,
-          doordelCharge: userDetails.serviceType ===1 || userDetails.serviceType ===3 ? 600 : 0
-        },
-      }));
-    }
-  }
-
-  console.log(userDetails)
   const handleConvertClick = (row) => {
     setSelectedRow(row);
     const fromCityVer = formCityData.find((city) => city.location === row.fromCity);
@@ -416,6 +415,15 @@ const PartialOrderView = ({
       minWidth: '140px',
     },
     {
+      name: 'Enquiry Price',
+      // Sort by the number; show it as ₹ with Indian digit grouping, blank when not set.
+      selector: row => enqPriceNumber(row) ?? -1,
+      cell: row => formatEnqPrice(row),
+      sortable: true,
+      right: true,
+      minWidth: '130px',
+    },
+    {
       name: 'Created Date',
       selector: row => (row.createDate ? row.createDate.slice(0, 10) : ''),
       sortable: true,
@@ -445,6 +453,7 @@ const PartialOrderView = ({
       <DetailPanel>
         <DetailRow label="From City"><b>{data.fromCity}</b></DetailRow>
         <DetailRow label="To City"><b>{data.toCity}</b></DetailRow>
+        <DetailRow label="Enquiry Price"><b>{formatEnqPrice(data) || '-'}</b></DetailRow>
         <DetailRow label="Created Date"><b>{data.createDate}</b></DetailRow>
         <DetailRow label="Mobile Number"><b>{data.senderMobileNumber}</b></DetailRow>
         <DetailRow label="Email"><b>{data.senderEmail}</b></DetailRow>
@@ -468,8 +477,8 @@ const PartialOrderView = ({
 
   return (
     <>
-      <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" label="ADD"/>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
+        <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" label="ADD"/>
         <Tooltip title="Show / hide columns">
           <IconButton onClick={openColMenu} size="small">
             <SettingsIcon fontSize="small" />
@@ -639,6 +648,26 @@ const PartialOrderView = ({
                 onChange={handleChange}
                 margin="normal"
                 disabled
+              />
+            </Box>
+            {/* The price quoted in the enquiry (enqPrice), for comparison with the booking price. */}
+            <Box sx={{ width: '175px' }}>
+              <TextField
+                fullWidth
+                variant="standard"
+                label="Enquiry Price"
+                value={formatEnqPrice(selectedRow) || '-'}
+                margin="normal"
+                disabled
+                helperText={(() => {
+                  const quoted = enqPriceNumber(selectedRow);
+                  const booking = toAmount(userDetails.priceDetails?.totalCharges);
+                  if (quoted === null) return 'No price on the enquiry';
+                  if (booking > 0 && Math.round(quoted * 100) !== Math.round(booking * 100)) {
+                    return 'Differs from the booking price';
+                  }
+                  return 'Quoted in the enquiry';
+                })()}
               />
             </Box>
           </Box>

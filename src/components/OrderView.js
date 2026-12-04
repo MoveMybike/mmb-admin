@@ -15,6 +15,7 @@ import ShareIcon from "@mui/icons-material/Share";
 import SettingsIcon from "@mui/icons-material/Settings";
 import AddEnquirypopup from './AddEnquirypopup';
 import EditBooking from './EditBooking';
+import { calculateBookingPrice, toAmount } from '../utils/bookingPrice';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { UserContext, UserDispatchContext } from '../Context/MyContext';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
@@ -58,6 +59,7 @@ const OrderView = ({
   paginationServer = false,
   paginationTotalRows = 0,
   paginationDefaultPage = 1,
+  paginationResetDefaultPage = false,
   paginationPerPage = 50,
   progressPending = false,
   onChangePage,
@@ -132,46 +134,41 @@ const OrderView = ({
   };
   const todayStr = toDateStr(new Date());
 
+  // Add Booking: look up the freight whenever either city changes (both must be known cities).
   useEffect(() => {
-      fetchPriceDetails1();
-    }, [userDetails.fromCityId && userDetails.toCityId]);
-    useEffect(() => {
-      totalAmountCal1();
-    }, [userDetails.serviceType, userDetails.priceDetails.frieghtCharges]);
-  
-    const fetchPriceDetails1 = async () => {
-      if (userDetails.fromCityId && userDetails.toCityId) {
-        try {
-          const data = await userService.getFromAndToCitiesPrice(userDetails.fromCityId, userDetails.toCityId);
+    let cancelled = false;
+    const { fromCityId, toCityId } = userDetails;
+    if (fromCityId && toCityId) {
+      userService.getFromAndToCitiesPrice(fromCityId, toCityId)
+        .then((data) => {
+          if (cancelled) return; // a newer city pair was picked meanwhile
+          const freight = toAmount(data);
           setUserDetails((prevState) => ({
             ...prevState,
-            priceDetails: {
-              ...prevState.priceDetails,
-              frieghtCharges: data
-            },
+            // No listed price: clear the old route's totals so the user enters a fresh total.
+            priceDetails: freight > 0
+              ? { ...prevState.priceDetails, frieghtCharges: freight }
+              : { ...prevState.priceDetails, frieghtCharges: 0, serviceCharge: 0, taxamt: 0, totalCharges: 0 },
           }));
-        } catch (error) {
-          console.error('Failed to fetch price details:', error);
-        }
-      }
+        })
+        .catch((error) => console.error('Failed to fetch price details:', error));
     }
-    const totalAmountCal1 = () => {
-      if (userDetails.fromCityId && userDetails.toCityId) {
-        const sType = userDetails.serviceType;
-        const serviceCharge = sType === '1' ? 1200 : sType === '2' || sType === '3' ? 600 : null;
-        const taxamt = (userDetails.priceDetails.frieghtCharges + serviceCharge) * 0.18;
-        setUserDetails((prevState) => ({
-          ...prevState,
-          priceDetails: {
-            ...prevState.priceDetails,
-            serviceCharge,
-            frieghtCharges: userDetails.priceDetails.frieghtCharges,
-            totalCharges: userDetails.priceDetails.frieghtCharges + serviceCharge + taxamt,
-            taxamt
-          },
-        }));
-      }
-    }
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userDetails.fromCityId, userDetails.toCityId]);
+
+  // Add Booking: recalculate service charge, GST and total from freight + booking type.
+  useEffect(() => {
+    if (!(userDetails.fromCityId && userDetails.toCityId)) return;
+    if (toAmount(userDetails.priceDetails.frieghtCharges) === 0) return; // total is entered by hand
+    const price = calculateBookingPrice(userDetails.priceDetails.frieghtCharges, userDetails.serviceType);
+    setUserDetails((prevState) => ({
+      ...prevState,
+      priceDetails: { ...prevState.priceDetails, ...price },
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userDetails.serviceType, userDetails.priceDetails.frieghtCharges,
+    userDetails.fromCityId, userDetails.toCityId]);
 
 
   const handleSubmit = async () => {
@@ -212,7 +209,7 @@ const OrderView = ({
           <Button onClick={() => handleApprove(row)} className="btnRed" sx={{ fontSize: '10px' }}>
             Approve
           </Button>
-          <EditBooking row={row} onUpdated={onUpdateRow} />
+          <EditBooking row={row} onUpdated={onUpdateRow} fromCities={formCityData} toCities={toCityData} />
         </div>
       ),
       ignoreRowClick: true,
@@ -517,8 +514,8 @@ const OrderView = ({
 
   return (
     <>
-      <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="booking" onAdded={onBookingAdded} />
-      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
+        <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="booking" onAdded={onBookingAdded} />
         <Tooltip title="Show / hide columns">
           <IconButton onClick={openColMenu} size="small">
             <SettingsIcon fontSize="small" />
@@ -549,6 +546,7 @@ const OrderView = ({
           paginationServer={paginationServer}
           paginationTotalRows={paginationTotalRows}
           paginationDefaultPage={paginationDefaultPage}
+          paginationResetDefaultPage={paginationResetDefaultPage}
           paginationPerPage={paginationPerPage}
           paginationRowsPerPageOptions={[10, 25, 50, 100]}
           progressPending={progressPending}

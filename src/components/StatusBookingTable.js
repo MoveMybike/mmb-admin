@@ -48,6 +48,24 @@ function StatusBookingTable() {
     );
   };
 
+  // After adding a booking here: reload this list. A new booking is usually Open, so it often
+  // does not belong on this status page: say where to find it.
+  const [addedNotice, setAddedNotice] = React.useState('');
+  const handleBookingAdded = (created) => {
+    load();
+    const booking = created?.booking ?? created;
+    const newStatus = booking?.status;
+    if (newStatus === status) {
+      setAddedNotice('');
+      return;
+    }
+    const label = BOOKING_STATUS_BY_CODE[newStatus]?.label;
+    const track = booking?.trackId ? ` ${booking.trackId}` : '';
+    setAddedNotice(label
+      ? `New booking${track} was added with status "${label}", so it is listed under Bookings, not on this page.`
+      : `New booking${track} was added. Find it under Bookings; it appears on this page once its status matches.`);
+  };
+
   const title = STATUS_TITLES[status]
     || (BOOKING_STATUS_BY_CODE[status] ? BOOKING_STATUS_BY_CODE[status].label : `Bookings - ${status}`);
 
@@ -64,11 +82,27 @@ function StatusBookingTable() {
       return <h2>Loading...</h2>;
     }
     return (
-      <OrderView
-        bookdata={bookdata}
-        onUpdateRow={handleRowUpdate}
-        progressPending={loading}
-      />
+      <>
+        {addedNotice && (
+          <div className="alert alert-info d-flex justify-content-between align-items-center" role="status">
+            <span>{addedNotice}</span>
+            <span style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+              <button className="btn btn-sm btn-outline-primary" onClick={() => navigate('/bookings')}>
+                Go to Bookings
+              </button>
+              <button className="btn btn-sm btn-outline-secondary" onClick={() => setAddedNotice('')}>
+                Dismiss
+              </button>
+            </span>
+          </div>
+        )}
+        <OrderView
+          bookdata={bookdata}
+          onUpdateRow={handleRowUpdate}
+          onBookingAdded={handleBookingAdded}
+          progressPending={loading}
+        />
+      </>
     );
   };
 

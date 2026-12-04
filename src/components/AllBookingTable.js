@@ -21,13 +21,24 @@ function AllBookingTable() {
     (user?.roles || []).includes("ROLE_CITY_MANAGER") &&
     !(user?.roles || []).some((r) => r === "ROLE_ADMIN" || r === "ROLE_OPERATOR" || r === "ROLE_BOOKING_AGENT");
 
+  // A booking just created: kept on top of the next page-1 load if the server list doesn't include it yet.
+  const pendingNewBooking = React.useRef(null);
+  // Toggled to move the table's pager back to page 1.
+  const [resetPager, setResetPager] = React.useState(false);
+
   const fetchBookings = React.useCallback((pageNo, size, dir) => {
     setLoading(true);
     setLoadError('');
     // backend pages are 0-based
     userService.getAllBookings(pageNo - 1, size, dir)
       .then((result) => {
-        setBookdata(result.content || []);
+        let rows = result.content || [];
+        const added = pendingNewBooking.current;
+        pendingNewBooking.current = null;
+        if (added && pageNo === 1 && !rows.some((r) => r.id === added.id)) {
+          rows = [added, ...rows];
+        }
+        setBookdata(rows);
         setTotalRows(result.totalCount || 0);
       })
       .catch((error) => {
@@ -64,18 +75,19 @@ function AllBookingTable() {
     setBookdata(updatedData);
   };
 
-  // Add the newly created booking to the top of the table instead of refetching.
-  const handleBookingAdded = (newBooking) => {
-    if (!newBooking || !newBooking.id) {
-      fetchBookings(page, perPage, direction);
-      return;
-    }
-    setBookdata((rows) => {
-      const list = rows || [];
-      if (list.some((r) => r.id === newBooking.id)) return list;
-      return [newBooking, ...list];
-    });
-    setTotalRows((t) => t + 1);
+  // After adding a booking: go to page 1 and reload it from the server, so the new booking shows
+  // with all its server-filled columns (track id, status, totals). If the server's reply carries the
+  // booking and the reloaded page doesn't list it yet, it is shown on top anyway.
+  const handleBookingAdded = (created) => {
+    const booking = created?.booking ?? created;
+    const id = booking?.id ?? booking?.bookingId;
+    pendingNewBooking.current =
+      booking && typeof booking === 'object' && id !== undefined && id !== null
+        ? { ...booking, id }
+        : null;
+    setResetPager((r) => !r);
+    if (page !== 1) setPage(1); // the page change triggers the reload
+    else fetchBookings(1, perPage, direction);
   };
   const renderContent = () => {
     if (loadError) {
@@ -115,6 +127,7 @@ function AllBookingTable() {
         paginationServer
         paginationTotalRows={totalRows}
         paginationDefaultPage={page}
+        paginationResetDefaultPage={resetPager}
         paginationPerPage={perPage}
         progressPending={loading}
         onChangePage={handlePageChange}

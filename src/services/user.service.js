@@ -201,27 +201,19 @@ updateFromCities(data) {
   
 
   addBooking(formData){
+    // Do not cache the response: it is the new booking, not the "AllBooking" list.
     return axios.post(API_URL + 'addbooking', formData, {
       headers: {Authorization: 'Bearer ' + user.jwt},
     })
-    .then(response => {
-      if (response.data) {
-        localStorage.setItem("AllBooking", JSON.stringify(response.data));
-      }
-      return response.data;
-    });
+    .then(response => response.data);
   }
 
   updateBooking(bookingData){
+    // Do not cache the response: it is one edited booking, not the "AllBooking" list.
     return axios.put(API_URL + 'editBooking', bookingData, {
       headers: {Authorization: 'Bearer ' + user.jwt},
     })
-    .then(response => {
-      if (response.data) {
-        localStorage.setItem("AllBooking", JSON.stringify(response.data));
-      }
-      return response.data;
-    });
+    .then(response => response.data);
   }
 
   getDashboardCounts(){
@@ -256,10 +248,10 @@ updateFromCities(data) {
     });
   }
   addEnquiry(formData){
-    const payload = {
-     formData:formData
-    };
-    return axios.post(API_CUS_URL + "createeq",formData)
+    // Admin endpoint POST /v1/admin/addeq (the public /v1/cus/createeq is for the customer site).
+    // Sent with the signed-in admin's token, so the backend records them as Created By / Updated By.
+    // authHeader() reads the current login at call time.
+    return axios.post(API_URL + "addeq", formData, { headers: authHeader() })
     .then(response => {
 
       if (response.data) {

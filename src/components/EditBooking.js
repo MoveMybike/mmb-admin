@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Dialog, DialogActions, DialogContent, DialogTitle, Button, TextField,
+  Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Button, TextField,
   Select, MenuItem, FormControl, InputLabel, FormControlLabel, Switch,
-  Tabs, Tab, Box,
+  Tabs, Tab, Box, Badge, Alert, Snackbar, Autocomplete, InputAdornment, Chip,
 } from "@mui/material";
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
@@ -13,6 +13,11 @@ const PICKUP_OPTIONS = { 201: "Station", 202: "Door" };
 const DELIVERY_OPTIONS = { 209: "Station", 208: "Door" };
 const DOOR_PICKUP = 202;
 const DOOR_DELIVERY = 208;
+const STATION_PICKUP = 201;
+const STATION_DELIVERY = 209; // older bookings may store 207: anything that is not Door is Station
+const GST_RATE = 0.18;
+// Charge for a door pickup or a door delivery, as used when a booking is created.
+const DOOR_SERVICE_CHARGE = 600;
 
 // Mirrors the backend status rules (BookingEditor):
 // - terminal bookings accept only a reason;
@@ -38,6 +43,7 @@ const TO_ADDRESS_FIELDS = [
   ["stateDoordel", "State"],
   ["zipDoordel", "Zip"],
 ];
+const ZIP_FIELDS = ['zipDoorpick', 'zipDoordel'];
 // The charge components the user can edit. Tax and total are calculated by the server.
 const PRICE_COMPONENTS = [
   ["frieghtCharges", "Freight Charges"],
@@ -50,13 +56,41 @@ const PRICE_COMPONENTS = [
 const DISCOUNT_FIELD = ["discountAmount", "Store Discount"];
 const ALL_PRICE_FIELDS = [...PRICE_COMPONENTS, DISCOUNT_FIELD];
 
+// Which tab each validated field lives on, so errors can mark the tab. Reason sits below the tabs.
+const FIELD_TAB = {
+  senderName: 0, senderMobileNumber: 0, senderEmail: 0,
+  fromLocation: 0, toLocation: 0, bookingDate: 0,
+  bikeNumber: 1, bikeCC: 1,
+  ...Object.fromEntries([...FROM_ADDRESS_FIELDS, ...TO_ADDRESS_FIELDS].map(([k]) => [k, 2])),
+  ...Object.fromEntries(ALL_PRICE_FIELDS.map(([k]) => [k, 3])),
+};
+
+// Human labels for the "what changed" summary.
+const CHANGE_LABELS = {
+  senderName: 'Sender Name', senderEmail: 'Email', senderMobileNumber: 'Mobile',
+  bikeNumber: 'Bike Number', bikeCC: 'Bike CC',
+  fromLocation: 'From Location', toLocation: 'To Location', bookingDate: 'Booking Date',
+  damageScheme: 'Damage Scheme', assureScheme: 'Assure Scheme',
+  doorPickup: 'Pickup Type', doorDelivery: 'Delivery Type',
+  fromAdress: 'Pickup Address', toAdress: 'Delivery Address', reason: 'Reason',
+};
+
 // Deep-ish clone so edits don't mutate the table row until save succeeds.
 const cloneBooking = (row) => ({
   ...row,
   fromAdress: { ...(row.fromAdress || {}) },
   toAdress: { ...(row.toAdress || {}) },
-  priceDetails: { ...(row.priceDetails || {}) },
+  // Charges missing on the booking (e.g. deliveryCharge, never set by Add Booking) start at 0.
+  priceDetails: {
+    ...(row.priceDetails || {}),
+    ...Object.fromEntries(ALL_PRICE_FIELDS.map(([k]) => [k, priceValue(row.priceDetails?.[k])])),
+  },
 });
+
+// A charge for comparison: blank or missing counts as 0.
+function priceValue(v) {
+  return norm(v) === '' ? '0' : norm(v);
+}
 
 // Blank and missing are the same thing when comparing values.
 const norm = (v) => (v === undefined || v === null ? '' : String(v).trim());
@@ -78,6 +112,22 @@ const changedGroup = (current, original, defs) => {
 };
 
 const statusLabel = (code) => ALL_BOOKING_STATUSES.find((s) => s.code === code)?.label ?? code;
+// Same colour the status column in the bookings table uses; neutral grey for unknown codes.
+const statusColor = (code) => ALL_BOOKING_STATUSES.find((s) => s.code === code)?.color ?? '#6c757d';
+
+// Today's date in the browser's local time zone (toISOString would give the UTC date).
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const findCityId = (cities, name) => {
+  const n = norm(name).toLowerCase();
+  if (!n) return null;
+  return (cities || []).find((c) => norm(c.location).toLowerCase() === n)?.id ?? null;
+};
+
+const priceNumber = (form, key) => Number(norm(form.priceDetails?.[key])) || 0;
 
 // A door pickup with no street and city on file means the customer still has to be contacted for it.
 const initialContactCustomer = (row) =>
@@ -89,13 +139,79 @@ const initialContactCustomerDelivery = (row) =>
   Number(row.deliveryType) === DOOR_DELIVERY
   && !(norm(row.toAdress?.streetDoordel) && norm(row.toAdress?.cityDoordel));
 
+// Builds the BookingEditRequest body (only what changed) plus a summary of the changes.
+const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery }) => {
+  const isDoorPickup = Number(form.pickupType) === DOOR_PICKUP;
+  const isDoorDelivery = Number(form.deliveryType) === DOOR_DELIVERY;
+  // Only a Door <-> Station switch is a change; station codes differ between older and newer bookings.
+  const pickupChanged = isDoorPickup !== (Number(row.pickupType) === DOOR_PICKUP);
+  const deliveryChanged = isDoorDelivery !== (Number(row.deliveryType) === DOOR_DELIVERY);
+
+  const payload = {
+    bookingId: row.id ?? row.bookingId,
+    senderName: changed(form.senderName, row.senderName),
+    senderEmail: changed(form.senderEmail, row.senderEmail),
+    senderMobileNumber: changed(form.senderMobileNumber, row.senderMobileNumber),
+    bikeNumber: changed(form.bikeNumber, row.bikeNumber),
+    bikeCC: changed(form.bikeCC, row.bikeCC),
+    fromLocation: changed(form.fromLocation, row.fromLocation),
+    toLocation: changed(form.toLocation, row.toLocation),
+    bookingDate: changed(form.bookingDate, row.bookingDate),
+    damageScheme: changed(form.damageScheme, row.damageScheme),
+    assureScheme: changed(form.assureScheme, row.assureScheme),
+    // The backend takes door/hub as booleans; null leaves the service type unchanged.
+    doorPickup: pickupChanged ? isDoorPickup : null,
+    doorDelivery: deliveryChanged ? isDoorDelivery : null,
+    // Door pickup saved without an address: the customer is contacted for it instead.
+    contactCustomerPickup: isDoorPickup && contactCustomer ? true : null,
+    contactCustomerDelivery: isDoorDelivery && contactCustomerDelivery ? true : null,
+    // Reads from and writes to mmb_booking.reason: only sent when it differs from the stored value.
+    reason: changed(form.reason, row.reason),
+    // Address edits only count for a door service whose address is not left to the customer.
+    fromAdress: isDoorPickup && !contactCustomer
+      ? changedGroup(form.fromAdress, row.fromAdress, FROM_ADDRESS_FIELDS) : null,
+    toAdress: isDoorDelivery && !contactCustomerDelivery
+      ? changedGroup(form.toAdress, row.toAdress, TO_ADDRESS_FIELDS) : null,
+    priceDetails: null,
+  };
+
+  const priceChanged = ALL_PRICE_FIELDS.some(
+    ([k]) => priceValue(form.priceDetails?.[k]) !== priceValue(row.priceDetails?.[k]));
+  const routeChanged = payload.fromLocation !== null || payload.toLocation !== null;
+  const routeOrServiceChanged = routeChanged || pickupChanged || deliveryChanged;
+  // The backend recalculates totals from the components, so send all of them whenever any of them
+  // (or the route / service type) changes.
+  if (priceChanged || routeOrServiceChanged) {
+    payload.priceDetails = Object.fromEntries(
+      ALL_PRICE_FIELDS.map(([k]) => [k, norm(form.priceDetails?.[k])]));
+  }
+
+  const changes = Object.entries(CHANGE_LABELS)
+    .filter(([k]) => payload[k] !== null)
+    .map(([, label]) => label);
+  if (priceChanged) changes.push('Price');
+
+  return {
+    payload,
+    changes,
+    priceChanged,
+    routeChanged,
+    pickupChanged,
+    deliveryChanged,
+    // Changes that affect money or schedule must say why.
+    needsReason: priceChanged || routeOrServiceChanged || payload.bookingDate !== null,
+  };
+};
+
 const TabPanel = ({ value, index, children }) => (
   <Box hidden={value !== index} sx={{ pt: 2 }}>
     {value === index && <div className="row">{children}</div>}
   </Box>
 );
 
-const EditBooking = ({ row, onUpdated }) => {
+const rupee = { startAdornment: <InputAdornment position="start">₹</InputAdornment> };
+
+const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState(0);
   const [form, setForm] = useState(cloneBooking(row));
@@ -103,7 +219,14 @@ const EditBooking = ({ row, onUpdated }) => {
   const [contactCustomer, setContactCustomer] = useState(false);
   const [contactCustomerDelivery, setContactCustomerDelivery] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [errors, setErrors] = useState({});
+  const [formError, setFormError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [routeNotice, setRouteNotice] = useState('');
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [toast, setToast] = useState('');
+  const lookupId = useRef(0);
+  const freightAutoFilled = useRef(false);
 
   // Stored status decides what may be edited (the status itself is changed via approval, not here).
   const isTerminal = TERMINAL_STATUSES.includes(row.status);
@@ -115,137 +238,306 @@ const EditBooking = ({ row, onUpdated }) => {
   const isDoorDelivery = Number(form.deliveryType) === DOOR_DELIVERY;
 
   // A new booking date can only be today or later, even if the current one is in the past.
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localToday();
 
-  const handleOpen = () => {
-    setForm(cloneBooking(row));
-    setError('');
-    setTab(0);
-    setPriceEditable(false);
-    setContactCustomer(initialContactCustomer(row));
-    setContactCustomerDelivery(initialContactCustomerDelivery(row));
-    setOpen(true);
-  };
-  const handleClose = () => {
-    setOpen(false);
-    setError('');
-  };
+  const fromCityNames = useMemo(
+    () => [...new Set((fromCities || []).map((c) => c.location).filter(Boolean))], [fromCities]);
+  const toCityNames = useMemo(
+    () => [...new Set((toCities || []).map((c) => c.location).filter(Boolean))], [toCities]);
+
+  const summary = buildPayload(form, row, { contactCustomer, contactCustomerDelivery });
+  const hasChanges = summary.changes.length > 0;
 
   const setField = (name, value) =>
     setForm((f) => ({ ...f, [name]: value }));
   const setNested = (group, name, value) =>
     setForm((f) => ({ ...f, [group]: { ...f[group], [name]: value } }));
 
-  const handleSubmit = async () => {
-    // Build the BookingEditRequest body: only the fields that changed.
-    const pickupChanged = norm(form.pickupType) !== norm(row.pickupType);
-    const deliveryChanged = norm(form.deliveryType) !== norm(row.deliveryType);
+  // When the route changes, look up the standard freight for the new route and open the price tab for review.
+  useEffect(() => {
+    if (!open || !canEditRoute) return;
+    const routeChanged = norm(form.fromLocation) !== norm(row.fromLocation)
+      || norm(form.toLocation) !== norm(row.toLocation);
+    const requestId = ++lookupId.current;
 
-    const payload = {
-      bookingId: row.id ?? row.bookingId,
-      senderName: changed(form.senderName, row.senderName),
-      senderEmail: changed(form.senderEmail, row.senderEmail),
-      senderMobileNumber: changed(form.senderMobileNumber, row.senderMobileNumber),
-      bikeNumber: changed(form.bikeNumber, row.bikeNumber),
-      bikeCC: changed(form.bikeCC, row.bikeCC),
-      fromLocation: changed(form.fromLocation, row.fromLocation),
-      toLocation: changed(form.toLocation, row.toLocation),
-      bookingDate: changed(form.bookingDate, row.bookingDate),
-      damageScheme: changed(form.damageScheme, row.damageScheme),
-      assureScheme: changed(form.assureScheme, row.assureScheme),
-      // The backend takes door/hub as booleans; null leaves the service type unchanged.
-      doorPickup: pickupChanged ? Number(form.pickupType) === DOOR_PICKUP : null,
-      doorDelivery: deliveryChanged ? Number(form.deliveryType) === DOOR_DELIVERY : null,
-      // Door pickup saved without an address: the customer is contacted for it instead.
-      contactCustomerPickup: isDoorPickup && contactCustomer ? true : null,
-      contactCustomerDelivery: isDoorDelivery && contactCustomerDelivery ? true : null,
-      // Reads from and writes to mmb_booking.reason: only sent when it differs from the stored value.
-      reason: changed(form.reason, row.reason),
-      fromAdress: changedGroup(form.fromAdress, row.fromAdress, FROM_ADDRESS_FIELDS),
-      toAdress: changedGroup(form.toAdress, row.toAdress, TO_ADDRESS_FIELDS),
-      priceDetails: null,
-    };
-
-    const priceChanged = ALL_PRICE_FIELDS.some(
-      ([k]) => norm(form.priceDetails?.[k]) !== norm(row.priceDetails?.[k]));
-    const routeOrServiceChanged = payload.fromLocation !== null || payload.toLocation !== null
-      || pickupChanged || deliveryChanged;
-    // The backend recalculates totals from the components, so send all of them whenever any of them
-    // (or the route / service type) changes.
-    if (priceChanged || routeOrServiceChanged) {
-      payload.priceDetails = Object.fromEntries(
-        ALL_PRICE_FIELDS.map(([k]) => [k, norm(form.priceDetails?.[k])]));
+    if (!routeChanged) {
+      setRouteNotice('');
+      if (freightAutoFilled.current) {
+        freightAutoFilled.current = false;
+        setNested('priceDetails', 'frieghtCharges', row.priceDetails?.frieghtCharges ?? '');
+      }
+      return;
     }
+    if (!canEditPrice) {
+      setRouteNotice(`Route changed. Charges cannot be edited while the booking is ${statusLabel(row.status)}.`);
+      return;
+    }
+    setPriceEditable(true);
+    const fromId = findCityId(fromCities, form.fromLocation);
+    const toId = findCityId(toCities, form.toLocation);
+    if (!fromId || !toId) {
+      setRouteNotice('Route changed. This route is not in the price list: enter Freight Charges manually in Price Details.');
+      return;
+    }
+    setRouteNotice('Route changed. Looking up Freight Charges…');
+    userService.getFromAndToCitiesPrice(fromId, toId).then((data) => {
+      if (requestId !== lookupId.current) return; // a newer route was chosen meanwhile
+      const freight = Number(data);
+      if (data !== undefined && data !== null && data !== '' && Number.isFinite(freight)) {
+        freightAutoFilled.current = true;
+        setNested('priceDetails', 'frieghtCharges', String(Math.round(freight)));
+        setRouteNotice(`Route changed. Freight Charges set to ₹${Math.round(freight)} from the price list: review Price Details.`);
+      } else {
+        setRouteNotice('Route changed. No price found for this route: enter Freight Charges manually in Price Details.');
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, form.fromLocation, form.toLocation]);
 
-    const fail = (message, tabIndex) => {
-      setError(message);
-      setTab(tabIndex);
-    };
+  const handleOpen = () => {
+    setForm(cloneBooking(row));
+    setErrors({});
+    setFormError('');
+    setSaveError('');
+    setRouteNotice('');
+    freightAutoFilled.current = false;
+    setTab(0);
+    setPriceEditable(false);
+    setContactCustomer(initialContactCustomer(row));
+    setContactCustomerDelivery(initialContactCustomerDelivery(row));
+    setOpen(true);
+  };
+  const closeNow = () => {
+    lookupId.current++; // ignore any price lookup still in flight
+    setConfirmClose(false);
+    setOpen(false);
+  };
+  const handleClose = () => {
+    if (saving) return;
+    if (hasChanges) setConfirmClose(true);
+    else closeNow();
+  };
 
+  // Changing pickup/delivery type moves its charge with it (same rule as booking creation:
+  // door = ₹600, station = ₹0). Going back to the booking's original type restores its original charge.
+  const handleServiceTypeChange = (name, value) => {
+    setField(name, value);
+    if (!canEditPrice) return;
+    setPriceEditable(true);
+    const isPickup = name === 'pickupType';
+    const chargeKey = isPickup ? 'pickupCharge' : 'doordelCharge';
+    const doorCode = isPickup ? DOOR_PICKUP : DOOR_DELIVERY;
+    // Compare Door vs Station, not raw codes: older bookings store other station codes (e.g. 207).
+    const newIsDoor = Number(value) === doorCode;
+    const originalIsDoor = Number(isPickup ? row.pickupType : row.deliveryType) === doorCode;
+    const charge = newIsDoor === originalIsDoor
+      ? norm(row.priceDetails?.[chargeKey]) || '0' // back to the original type: original charge
+      : (newIsDoor ? DOOR_SERVICE_CHARGE : 0);     // Door = ₹600, Station = ₹0
+    setNested('priceDetails', chargeKey, String(charge));
+  };
+
+  const validate = (payload) => {
+    const e = {};
     // Validate only what is being sent, so a legacy value the user did not touch never blocks a save.
-    if (payload.senderName === '') return fail('Sender name is required', 0);
+    if (payload.senderName === '') e.senderName = 'Sender name is required';
     if (payload.senderEmail !== null && !/^\S+@\S+\.\S+$/.test(payload.senderEmail)) {
-      return fail('Enter a valid email address', 0);
+      e.senderEmail = 'Enter a valid email address';
     }
     if (payload.senderMobileNumber !== null && !/^\d{10}$/.test(payload.senderMobileNumber)) {
-      return fail('Mobile number must be 10 digits', 0);
+      e.senderMobileNumber = 'Mobile number must be 10 digits';
     }
-    if (payload.fromLocation === '') return fail('From location is required', 0);
-    if (payload.toLocation === '') return fail('To location is required', 0);
-    if (payload.bookingDate === '') return fail('Booking date is required', 0);
-    if (payload.bookingDate !== null && payload.bookingDate < today) {
-      return fail('Booking date must be today or a later date', 0);
+    if (payload.fromLocation === '') e.fromLocation = 'From location is required';
+    if (payload.toLocation === '') e.toLocation = 'To location is required';
+    if (norm(form.fromLocation) && norm(form.fromLocation).toLowerCase() === norm(form.toLocation).toLowerCase()
+        && (payload.fromLocation !== null || payload.toLocation !== null)) {
+      e.toLocation = 'To location must differ from From location';
     }
-    if (payload.doorPickup === true && !contactCustomer
-        && (!norm(form.fromAdress?.streetDoorpick) || !norm(form.fromAdress?.cityDoorpick))) {
-      return fail('Pickup street and city are required for door pickup', 2);
+    if (payload.bookingDate === '') e.bookingDate = 'Booking date is required';
+    else if (payload.bookingDate !== null && payload.bookingDate < today) {
+      e.bookingDate = 'Booking date must be today or a later date';
     }
-    if (payload.doorDelivery === true && !contactCustomerDelivery
-        && (!norm(form.toAdress?.streetDoordel) || !norm(form.toAdress?.cityDoordel))) {
-      return fail('Delivery street and city are required for door delivery', 2);
+    if (payload.doorPickup === true && !contactCustomer) {
+      if (!norm(form.fromAdress?.streetDoorpick)) e.streetDoorpick = 'Required for door pickup';
+      if (!norm(form.fromAdress?.cityDoorpick)) e.cityDoorpick = 'Required for door pickup';
     }
+    if (payload.doorDelivery === true && !contactCustomerDelivery) {
+      if (!norm(form.toAdress?.streetDoordel)) e.streetDoordel = 'Required for door delivery';
+      if (!norm(form.toAdress?.cityDoordel)) e.cityDoordel = 'Required for door delivery';
+    }
+    [payload.fromAdress, payload.toAdress].forEach((group) => {
+      ZIP_FIELDS.forEach((k) => {
+        if (group && group[k] && !/^\d{6}$/.test(group[k])) e[k] = 'Zip must be 6 digits';
+      });
+    });
     if (payload.priceDetails) {
-      const bad = ALL_PRICE_FIELDS.find(([k]) => !/^\d+$/.test(norm(form.priceDetails?.[k])));
-      if (bad) return fail(`${bad[1]} must be a whole number of zero or more`, 3);
-      const chargeTotal = PRICE_COMPONENTS.reduce(
-        (sum, [k]) => sum + Number(norm(form.priceDetails?.[k])), 0);
-      const discount = Number(norm(form.priceDetails?.[DISCOUNT_FIELD[0]]));
-      if (discount > chargeTotal) {
-        return fail(`Store Discount cannot exceed the charge total (${chargeTotal})`, 3);
+      ALL_PRICE_FIELDS.forEach(([k, label]) => {
+        if (!/^\d+$/.test(norm(form.priceDetails?.[k]))) e[k] = `${label} must be a whole number of zero or more`;
+      });
+      if (!e[DISCOUNT_FIELD[0]]) {
+        const chargeTotal = PRICE_COMPONENTS.reduce((sum, [k]) => sum + priceNumber(form, k), 0);
+        if (priceNumber(form, DISCOUNT_FIELD[0]) > chargeTotal) {
+          e[DISCOUNT_FIELD[0]] = `Cannot exceed the charge total (₹${chargeTotal})`;
+        }
       }
-      payload.priceDetails = Object.fromEntries(
-        ALL_PRICE_FIELDS.map(([k]) => [k, Number(norm(form.priceDetails?.[k]))]));
+    }
+    if (summary.needsReason && !norm(form.reason)) {
+      e.reason = 'A reason is required when price, route, service type or booking date changes';
+    } else if (summary.needsReason && payload.reason === null && norm(form.reason) === norm(row.reason)) {
+      e.reason = 'Enter a new reason for this change';
+    }
+    return e;
+  };
+
+  // The row merge for the table: the values just saved, overlaid with whatever booking data the server returned.
+  const buildRowPatch = (payload, updated) => {
+    const patch = {};
+    ['senderName', 'senderEmail', 'senderMobileNumber', 'bikeNumber', 'bikeCC', 'fromLocation',
+      'toLocation', 'bookingDate', 'damageScheme', 'assureScheme', 'reason'].forEach((k) => {
+      if (payload[k] !== null) patch[k] = payload[k];
+    });
+    if (payload.doorPickup !== null) patch.pickupType = Number(form.pickupType);
+    if (payload.doorDelivery !== null) patch.deliveryType = Number(form.deliveryType);
+    if (payload.fromAdress) patch.fromAdress = { ...(row.fromAdress || {}), ...payload.fromAdress };
+    if (payload.toAdress) patch.toAdress = { ...(row.toAdress || {}), ...payload.toAdress };
+    if (payload.priceDetails) patch.priceDetails = { ...(row.priceDetails || {}), ...payload.priceDetails };
+
+    const server = updated?.booking
+      ?? (updated && (updated.id !== undefined || updated.bookingId !== undefined) ? updated : null);
+    if (server) {
+      const { changedFields, ...rest } = server;
+      Object.assign(patch, rest);
+    }
+    return patch;
+  };
+
+  const handleSubmit = async () => {
+    setFormError('');
+    setSaveError('');
+    const { payload } = summary;
+
+    if (!hasChanges) {
+      setErrors({});
+      setFormError('No changes to save');
+      return;
+    }
+    const e = validate(payload);
+    setErrors(e);
+    const firstKey = Object.keys(e)[0];
+    if (firstKey) {
+      if (FIELD_TAB[firstKey] !== undefined) setTab(FIELD_TAB[firstKey]);
+      setFormError('Fix the highlighted fields');
+      return;
     }
 
-    // contactCustomerPickup is a modifier, not a change on its own.
-    const hasChanges = Object.entries(payload).some(
-      ([k, v]) => k !== 'bookingId' && k !== 'contactCustomerPickup' && k !== 'contactCustomerDelivery' && v !== null);
-    if (!hasChanges) return fail('No changes to save', 0);
+    if (payload.priceDetails) {
+      payload.priceDetails = Object.fromEntries(
+        ALL_PRICE_FIELDS.map(([k]) => [k, priceNumber(form, k)]));
+    }
 
     try {
       setSaving(true);
       const updated = await userService.updateBooking(payload);
       const changedFields = updated?.changedFields ?? [];
-      alert(changedFields.length
-        ? `Booking updated: ${changedFields.join(', ')}`
+      const rowKey = row.id ?? row.bookingId;
+      if (onUpdated) onUpdated(rowKey, buildRowPatch(payload, updated));
+      setToast(changedFields.length
+        ? `Booking ${row.trackId ?? ''} updated: ${changedFields.join(', ')}`
         : 'No changes were made');
-      if (onUpdated) onUpdated(row.id, updated ?? payload);
-      setOpen(false);
+      closeNow();
     } catch (err) {
       console.error('Failed to update booking', err);
-      alert(getFriendlyErrorMessage(err, 'Failed to update booking. Please try again.'));
+      // Keep the dialog open so the edits are not lost.
+      setSaveError(getFriendlyErrorMessage(err, 'Failed to update booking. Please try again.'));
     } finally {
       setSaving(false);
     }
   };
 
+  const fieldError = (name) => (errors[name] ? { error: true, helperText: errors[name] } : {});
+
   // Simple text field bound to a top-level form key.
-  const text = (name, label, extra = {}) => (
+  const text = (name, label, extra = {}, transform = (v) => v) => (
     <div className="form-group col-md-4" key={name}>
       <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
-        value={form[name] ?? ''} onChange={(e) => setField(name, e.target.value)} {...extra} />
+        value={form[name] ?? ''} onChange={(e) => setField(name, transform(e.target.value))}
+        {...fieldError(name)} {...extra} />
     </div>
   );
+
+  const cityField = (name, label, options) => (
+    <div className="form-group col-md-4" key={name}>
+      <Autocomplete
+        freeSolo
+        options={options}
+        disabled={!canEditRoute}
+        value={form[name] ?? ''}
+        inputValue={form[name] ?? ''}
+        onInputChange={(e, v) => setField(name, v ?? '')}
+        renderInput={(params) => (
+          <TextField {...params} fullWidth variant="standard" margin="normal" label={label}
+            {...fieldError(name)} />
+        )}
+      />
+    </div>
+  );
+
+  const addressSection = (title, defs, group, isDoor, contact, setContact, kind) => (
+    <>
+      <h6 className="mt-3"><b>{title}</b></h6>
+      {!isDoor ? (
+        <div className="text-muted mb-2">Station {kind}: no address needed.</div>
+      ) : (
+        <>
+          <div className="mb-2">
+            <FormControlLabel
+              control={<Switch checked={contact} disabled={!canEditRoute}
+                onChange={(e) => setContact(e.target.checked)} />}
+              label={`Contact customer for the ${kind} address`} />
+            {contact && (
+              <div className="text-muted" style={{ fontSize: 13 }}>
+                The customer will be contacted for the address; the fields below are not saved.
+              </div>
+            )}
+          </div>
+          <div className="row">
+            {defs.map(([name, label]) => {
+              const isZip = ZIP_FIELDS.includes(name);
+              return (
+                <div className="form-group col-md-4" key={name}>
+                  <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
+                    value={form[group]?.[name] ?? ''} disabled={!canEditRoute || contact}
+                    inputProps={isZip ? { inputMode: 'numeric', maxLength: 6 } : undefined}
+                    onChange={(e) => setNested(group, name,
+                      isZip ? e.target.value.replace(/\D/g, '') : e.target.value)}
+                    {...fieldError(name)} />
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </>
+  );
+
+  // Live estimate of the new totals; the server makes the final calculation.
+  const chargeTotal = PRICE_COMPONENTS.reduce((sum, [k]) => sum + priceNumber(form, k), 0);
+  const taxable = Math.max(0, chargeTotal - priceNumber(form, DISCOUNT_FIELD[0]));
+  const estTax = Math.round(taxable * GST_RATE * 100) / 100;
+  const estTotal = Math.round((taxable + estTax) * 100) / 100;
+
+  const tabHasError = (index) => Object.keys(errors).some((k) => FIELD_TAB[k] === index);
+  const tabLabel = (label, index) => (
+    <Badge color="error" variant="dot" invisible={!tabHasError(index)}>
+      <span style={{ paddingRight: 6 }}>{label}</span>
+    </Badge>
+  );
+
+  const notices = [];
+  if (routeNotice) notices.push(routeNotice);
+  if ((summary.pickupChanged || summary.deliveryChanged) && canEditPrice) {
+    notices.push(`Service type changed: Pickup Charge ₹${priceNumber(form, 'pickupCharge')}, `
+      + `Door Delivery Charge ₹${priceNumber(form, 'doordelCharge')}. New total ≈ ₹${estTotal}. Review in Price Details.`);
+  }
 
   return (
     <>
@@ -254,18 +546,34 @@ const EditBooking = ({ row, onUpdated }) => {
       </Button>
 
       <Dialog fullWidth maxWidth="md" open={open} onClose={handleClose}>
-        <DialogTitle>Edit Booking {form.trackId ? `- ${form.trackId}` : ''}</DialogTitle>
+        <DialogTitle>
+          Edit Booking {form.trackId ? `- ${form.trackId}` : ''}
+          <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
+            <Chip size="small" label={`Status: ${statusLabel(row.status)}`}
+              sx={{
+                bgcolor: statusColor(row.status),
+                color: '#fff',
+                fontWeight: 600,
+                border: '1px solid rgba(255,255,255,0.7)',
+              }} />
+            <Chip size="small" label={`Total: ₹${row.totalCharges ?? '-'}`}
+              sx={{ bgcolor: '#fff', color: '#58151b', fontWeight: 700 }} />
+          </Box>
+        </DialogTitle>
         <DialogContent className="mt-2">
           {isTerminal && (
-            <div className="text-danger mt-2">
+            <Alert severity="warning" sx={{ mb: 1 }}>
               This booking is {statusLabel(row.status)} and can no longer be edited. You can still record a reason.
-            </div>
+            </Alert>
           )}
           {!isTerminal && !canEditRoute && (
-            <div className="text-muted mt-2">
+            <Alert severity="info" sx={{ mb: 1 }}>
               Route, booking date, addresses and service type are locked while the booking is {statusLabel(row.status)}.
-            </div>
+            </Alert>
           )}
+          {notices.map((n) => (
+            <Alert key={n} severity="info" sx={{ mb: 1 }}>{n}</Alert>
+          ))}
 
           <Tabs
             value={tab}
@@ -273,48 +581,39 @@ const EditBooking = ({ row, onUpdated }) => {
             variant="scrollable"
             scrollButtons="auto"
           >
-            <Tab label="Shipment Information" />
-            <Tab label="Items Details" />
-            <Tab label="Address Details" />
-            <Tab label="Price Details" />
+            <Tab label={tabLabel('Shipment Information', 0)} />
+            <Tab label={tabLabel('Items Details', 1)} />
+            <Tab label={tabLabel('Address Details', 2)} />
+            <Tab label={tabLabel('Price Details', 3)} />
           </Tabs>
 
           {/* Tab 1 - Shipment Information */}
           <TabPanel value={tab} index={0}>
-            <div className="form-group col-md-4">
-              <TextField fullWidth variant="standard" margin="normal" label="Track Id"
-                value={form.trackId ?? ''} disabled />
-            </div>
-            <div className="form-group col-md-4">
-              <TextField fullWidth variant="standard" margin="normal" label="Status"
-                value={statusLabel(row.status)} disabled />
-            </div>
+            {text('senderName', 'Sender Name', { disabled: isTerminal })}
+            {text('senderMobileNumber', 'Mobile Number', {
+              disabled: isTerminal,
+              inputProps: { inputMode: 'numeric', maxLength: 10 },
+            }, (v) => v.replace(/\D/g, ''))}
+            {text('senderEmail', 'Email', { disabled: isTerminal, type: 'email' })}
+
+            {cityField('fromLocation', 'From Location', fromCityNames)}
+            {cityField('toLocation', 'To Location', toCityNames)}
             <div className="form-group col-md-4">
               <TextField fullWidth variant="standard" margin="normal" type="date" label="Booking Date"
                 InputLabelProps={{ shrink: true }}
                 inputProps={{ min: today }}
                 value={form.bookingDate ?? ''} disabled={!canEditRoute}
-                onChange={(e) => setField('bookingDate', e.target.value)} />
-            </div>
-
-            {text('senderName', 'Sender Name', { disabled: isTerminal })}
-            {text('senderMobileNumber', 'Mobile Number', { disabled: isTerminal })}
-            {text('senderEmail', 'Email', { disabled: isTerminal })}
-
-            {text('fromLocation', 'From Location', { disabled: !canEditRoute })}
-            {text('toLocation', 'To Location', { disabled: !canEditRoute })}
-            <div className="form-group col-md-4">
-              <TextField fullWidth variant="standard" margin="normal" label="Total Charges (calculated)"
-                value={form.totalCharges ?? ''} disabled />
+                onChange={(e) => setField('bookingDate', e.target.value)}
+                {...fieldError('bookingDate')} />
             </div>
 
             <div className="form-group col-md-4">
               <FormControl fullWidth variant="standard" margin="normal">
                 <InputLabel id="edit-pickup">Pickup Type</InputLabel>
-                <Select labelId="edit-pickup" value={form.pickupType ?? ''} disabled={!canEditRoute}
-                  onChange={(e) => setField('pickupType', e.target.value)}>
+                <Select labelId="edit-pickup" value={isDoorPickup ? DOOR_PICKUP : STATION_PICKUP} disabled={!canEditRoute}
+                  onChange={(e) => handleServiceTypeChange('pickupType', e.target.value)}>
                   {Object.entries(PICKUP_OPTIONS).map(([k, v]) => (
-                    <MenuItem key={k} value={Number(k)}>{v} ({k})</MenuItem>
+                    <MenuItem key={k} value={Number(k)}>{v}</MenuItem>
                   ))}
                 </Select>
               </FormControl>
@@ -322,10 +621,10 @@ const EditBooking = ({ row, onUpdated }) => {
             <div className="form-group col-md-4">
               <FormControl fullWidth variant="standard" margin="normal">
                 <InputLabel id="edit-delivery">Delivery Type</InputLabel>
-                <Select labelId="edit-delivery" value={form.deliveryType ?? ''} disabled={!canEditRoute}
-                  onChange={(e) => setField('deliveryType', e.target.value)}>
+                <Select labelId="edit-delivery" value={isDoorDelivery ? DOOR_DELIVERY : STATION_DELIVERY} disabled={!canEditRoute}
+                  onChange={(e) => handleServiceTypeChange('deliveryType', e.target.value)}>
                   {Object.entries(DELIVERY_OPTIONS).map(([k, v]) => (
-                    <MenuItem key={k} value={Number(k)}>{v} ({k})</MenuItem>
+                    <MenuItem key={k} value={Number(k)}>{v}</MenuItem>
                   ))}
                 </Select>
               </FormControl>
@@ -340,51 +639,25 @@ const EditBooking = ({ row, onUpdated }) => {
                   onChange={(e) => setField('assureScheme', e.target.checked ? 'Y' : 'N')} />}
                 label="Assure Scheme" />
             </div>
-            {text('reason', 'Reason for change (optional)')}
           </TabPanel>
 
           {/* Tab 2 - Items Details */}
           <TabPanel value={tab} index={1}>
-            {text('bikeNumber', 'Bike Number', { disabled: isTerminal })}
-            {text('bikeCC', 'Bike CC', { disabled: isTerminal })}
+            {text('bikeNumber', 'Bike Number', { disabled: isTerminal },
+              (v) => v.toUpperCase().replace(/\s+/g, ''))}
+            {text('bikeCC', 'Bike CC', {
+              disabled: isTerminal,
+              inputProps: { inputMode: 'numeric' },
+            })}
           </TabPanel>
 
           {/* Tab 3 - Address Details */}
           <TabPanel value={tab} index={2}>
             <div className="col-12">
-              <h6 className="mt-1"><b>Pickup Address</b></h6>
-              <div className="mb-2">
-                <FormControlLabel
-                  control={<Switch checked={contactCustomer} disabled={!canEditRoute || !isDoorPickup}
-                    onChange={(e) => setContactCustomer(e.target.checked)} />}
-                  label="Contact Customer for pickup address (address optional)" />
-              </div>
-              <div className="row">
-                {FROM_ADDRESS_FIELDS.map(([name, label]) => (
-                  <div className="form-group col-md-4" key={name}>
-                    <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
-                      value={form.fromAdress?.[name] ?? ''} disabled={!canEditRoute || !isDoorPickup}
-                      onChange={(e) => setNested('fromAdress', name, e.target.value)} />
-                  </div>
-                ))}
-              </div>
-
-              <h6 className="mt-3"><b>Delivery Address</b></h6>
-              <div className="mb-2">
-                <FormControlLabel
-                  control={<Switch checked={contactCustomerDelivery} disabled={!canEditRoute || !isDoorDelivery}
-                    onChange={(e) => setContactCustomerDelivery(e.target.checked)} />}
-                  label="Contact Customer for delivery address (address optional)" />
-              </div>
-              <div className="row">
-                {TO_ADDRESS_FIELDS.map(([name, label]) => (
-                  <div className="form-group col-md-4" key={name}>
-                    <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
-                      value={form.toAdress?.[name] ?? ''} disabled={!canEditRoute || !isDoorDelivery}
-                      onChange={(e) => setNested('toAdress', name, e.target.value)} />
-                  </div>
-                ))}
-              </div>
+              {addressSection('Pickup Address', FROM_ADDRESS_FIELDS, 'fromAdress',
+                isDoorPickup, contactCustomer, setContactCustomer, 'pickup')}
+              {addressSection('Delivery Address', TO_ADDRESS_FIELDS, 'toAdress',
+                isDoorDelivery, contactCustomerDelivery, setContactCustomerDelivery, 'delivery')}
             </div>
           </TabPanel>
 
@@ -398,39 +671,84 @@ const EditBooking = ({ row, onUpdated }) => {
                 labelPlacement="start"
               />
             </div>
-            {PRICE_COMPONENTS.map(([name, label]) => (
+            {ALL_PRICE_FIELDS.map(([name, label]) => (
               <div className="form-group col-md-3" key={name}>
                 <TextField fullWidth variant="standard" margin="normal" type="number" label={label}
                   value={form.priceDetails?.[name] ?? ''}
                   onChange={(e) => setNested('priceDetails', name, e.target.value)}
-                  disabled={!canEditPrice || !priceEditable} />
+                  disabled={!canEditPrice || !priceEditable}
+                  InputProps={rupee}
+                  inputProps={{ min: 0, step: 1 }}
+                  {...fieldError(name)} />
               </div>
             ))}
-            <div className="form-group col-md-3">
-              <TextField fullWidth variant="standard" margin="normal" type="number" label={DISCOUNT_FIELD[1]}
-                value={form.priceDetails?.[DISCOUNT_FIELD[0]] ?? ''}
-                onChange={(e) => setNested('priceDetails', DISCOUNT_FIELD[0], e.target.value)}
-                disabled={!canEditPrice || !priceEditable} />
-            </div>
-            <div className="form-group col-md-3">
-              <TextField fullWidth variant="standard" margin="normal" label="Tax Amount (calculated)"
-                value={form.priceDetails?.taxamt ?? ''} disabled />
-            </div>
-            <div className="form-group col-md-3">
-              <TextField fullWidth variant="standard" margin="normal" label="Total Charges (calculated)"
-                value={form.totalCharges ?? ''} disabled />
+            <div className="col-12 mt-3">
+              <table className="table table-sm" style={{ maxWidth: 420 }}>
+                <thead>
+                  <tr><th /><th className="text-end">Current</th><th className="text-end">New (estimate)</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Tax (GST 18%)</td>
+                    <td className="text-end">₹{row.priceDetails?.taxamt ?? '-'}</td>
+                    <td className="text-end">₹{estTax}</td>
+                  </tr>
+                  <tr>
+                    <td><b>Total</b></td>
+                    <td className="text-end">₹{row.totalCharges ?? '-'}</td>
+                    <td className="text-end"><b>₹{estTotal}</b></td>
+                  </tr>
+                </tbody>
+              </table>
+              <div className="text-muted" style={{ fontSize: 12 }}>
+                The server calculates the final tax and total when you save.
+              </div>
             </div>
           </TabPanel>
 
-          <span className="text-danger">{error}</span>
+          {/* Reason: below the tabs so it is visible from every tab */}
+          <div className="row mt-2">
+            <div className="col-12">
+              <TextField fullWidth variant="standard" margin="normal" autoComplete="off" multiline
+                label={summary.needsReason ? 'Reason for change (required)' : 'Reason for change (optional)'}
+                value={form.reason ?? ''} onChange={(e) => setField('reason', e.target.value)}
+                {...fieldError('reason')} />
+            </div>
+          </div>
+
+          {saveError && <Alert severity="error" sx={{ mt: 1 }}>{saveError}</Alert>}
+          {formError && <div className="text-danger mt-2">{formError}</div>}
         </DialogContent>
-        <DialogActions>
-          <Button onClick={handleSubmit} className="btnRed" disabled={saving}>
+        <DialogActions sx={{ px: 3 }}>
+          <Box sx={{ flex: 1, fontSize: 13, color: 'text.secondary' }}>
+            {hasChanges
+              ? `${summary.changes.length} change${summary.changes.length > 1 ? 's' : ''}: ${summary.changes.join(', ')}`
+              : 'No changes yet'}
+          </Box>
+          <Button onClick={handleSubmit} className="btnRed" disabled={saving || !hasChanges}>
             {saving ? 'Saving...' : 'Submit'}
           </Button>
-          <Button onClick={handleClose} className="btnRed-outlined">Close</Button>
+          <Button onClick={handleClose} className="btnRed-outlined" disabled={saving}>Close</Button>
         </DialogActions>
       </Dialog>
+
+      <Dialog open={confirmClose} onClose={() => setConfirmClose(false)}>
+        <DialogTitle>Discard changes?</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            You have unsaved changes: {summary.changes.join(', ')}.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirmClose(false)} className="btnRed-outlined">Keep editing</Button>
+          <Button onClick={closeNow} className="btnRed">Discard</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Snackbar open={!!toast} autoHideDuration={4000} onClose={() => setToast('')}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Alert severity="success" onClose={() => setToast('')} sx={{ width: '100%' }}>{toast}</Alert>
+      </Snackbar>
     </>
   );
 };
