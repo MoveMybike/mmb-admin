@@ -1,20 +1,29 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect } from 'react';
 import DataTable from 'react-data-table-component';
-import { Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, TextField, Box, InputLabel, FormControl, IconButton, Tooltip, Menu, ListItemText, Checkbox, Divider } from "@mui/material";
+import {
+  Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, IconButton, Tooltip,
+  Menu, ListItemText, Checkbox, Divider, Alert, Snackbar, CircularProgress,
+  Chip, TextField, InputAdornment,
+} from "@mui/material";
 import SettingsIcon from "@mui/icons-material/Settings";
-import { AdapterDayjs } from '@mui/x-date-pickers/AdapterDayjs';
+import SearchIcon from "@mui/icons-material/Search";
+import ClearIcon from "@mui/icons-material/Clear";
 import dayjs from 'dayjs';
-import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
-import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import userService from "../services/user.service";
+import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import "../App.css";
 import AddEnquirypopup from './AddEnquirypopup';
-import { UserContext, UserDispatchContext, newBookingDefaults } from '../Context/MyContext';
-import { calculateBookingPrice, toAmount } from '../utils/bookingPrice';
-import CustomSelect from './SelectComponent';
+import { bookingTypeInfo } from '../utils/bookingPrice';
 import { DetailPanel, DetailRow } from './DetailRow';
+import ContactLinks from './ContactLinks';
 import { ENQUIRY_STATUSES, ENQUIRY_STATUS_BY_CODE, ENQUIRY_CONVERTED } from '../constants/bookingStatus';
 
+// Enquiries still Open after this many days are flagged for follow-up.
+const FOLLOW_UP_DAYS = 3;
+const OPEN = 'OP';
+const CANCELLED = 'CN';
+// Statuses that can be set by hand. "Booking Converted" is set only by converting.
+const SETTABLE_STATUSES = ENQUIRY_STATUSES.filter((s) => s.code !== ENQUIRY_CONVERTED);
 
 // enqPrice as a number, or null when the enquiry has no price.
 const enqPriceNumber = (row) => {
@@ -28,26 +37,78 @@ const formatEnqPrice = (row) => {
   return n === null ? '' : `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 };
 
+// Dates from the server: ISO (2026-12-05 or 2026-12-05T10:00…) is shown as DD/MM/YYYY;
+// anything else is shown as it is, rather than guessing its day/month order.
+const isoDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? dayjs(v.slice(0, 10)) : null);
+const formatDate = (v) => {
+  const d = isoDay(v);
+  return d && d.isValid() ? d.format('DD/MM/YYYY') : (v ?? '');
+};
+
+const isConverted = (row) => row?.enquiryStatus === ENQUIRY_CONVERTED;
+const isClosed = (row) => isConverted(row) || row?.enquiryStatus === CANCELLED;
+
+// Booking date already gone while the enquiry is still being worked on.
+const bookingDatePassed = (row) => {
+  if (isClosed(row)) return false;
+  const d = isoDay(row?.bookingDate);
+  return !!d && d.isValid() && d.isBefore(dayjs(), 'day');
+};
+// Days an Open enquiry has been waiting since it was created; null when not applicable.
+const openForDays = (row) => {
+  if (row?.enquiryStatus !== OPEN) return null;
+  const d = isoDay(row?.createDate);
+  return d && d.isValid() ? dayjs().startOf('day').diff(d, 'day') : null;
+};
+const needsFollowUp = (row) => (openForDays(row) ?? 0) >= FOLLOW_UP_DAYS;
+
+// Filter chip keys besides the status codes.
+const FILTER_ALL = 'ALL';
+const FILTER_FOLLOW_UP = 'FOLLOW_UP';
+
+const matchesFilter = (row, filter) => {
+  if (filter === FILTER_ALL) return true;
+  if (filter === FILTER_FOLLOW_UP) return needsFollowUp(row);
+  return row?.enquiryStatus === filter;
+};
+
+// Search text against the name (any part, any case) and the mobile number (digits only).
+const matchesSearch = (row, text) => {
+  const q = text.trim().toLowerCase();
+  if (!q) return true;
+  if (String(row?.senderName ?? '').toLowerCase().includes(q)) return true;
+  const qDigits = q.replace(/\D/g, '');
+  return qDigits.length > 0 && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
+};
+
 const PartialOrderView = ({
   bookdata,
   handleEnqRowUpdate,
+  onEnquiryAdded,
   paginationServer = false,
   paginationTotalRows = 0,
   paginationDefaultPage = 1,
+  paginationResetDefaultPage = false,
   paginationPerPage = 50,
   progressPending = false,
   onChangePage,
   onChangeRowsPerPage,
+  initialFilter = FILTER_ALL,
 }) => {
-  const userDetails = React.useContext(UserContext);
-  const setUserDetails = useContext(UserDispatchContext);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [selectedRow, setSelectedRow] = useState(null);
-  const [selectedStatus, setSelectedStatus] = useState("")
-  const [openDialog, setOpenDialog] = useState(false);
   const [formCityData, setFdata] = useState([]);
   const [toCityData, setTdata] = useState([]);
-  const [priceData, setPriceDetails] = useState(0);
+
+  // Status dialog
+  const [statusRow, setStatusRow] = useState(null);
+  const [selectedStatus, setSelectedStatus] = useState("");
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [statusError, setStatusError] = useState('');
+  // Convert dialog (the shared booking form in convert mode)
+  const [convertRow, setConvertRow] = useState(null);
+  const [toast, setToast] = useState('');
+  // Filter chips and search: they work on the enquiries loaded on this page only.
+  const [statusFilter, setStatusFilter] = useState(initialFilter);
+  const [search, setSearch] = useState('');
 
   // Audit columns are hidden by default; users can turn them on via the gear menu.
   const AUDIT_COLUMNS = ['Created Date', 'Created By', 'Last Updated Date', 'Last Updated By'];
@@ -69,300 +130,79 @@ const PartialOrderView = ({
       /* ignore storage failures */
     }
   }, [hiddenColumns]);
-  const defaultError = {
-      mobileError: null,
-      nameError: null,
-      emailError: null,
-      fromCityError: null,
-      toCityError: null,
-      otherToCityError: null,
-      otherFromCityError: null,
-      dateError: null,
-      bookType: null,
-      serviceTypeError: null
-    }
-    const [defaultState, setDefaultState] = useState(defaultError);
-
-  const [updatedValue, setUpdatedValue] = useState(priceData)
-
-  const [selectedOption, setSelectedOption] = useState("");
-  const defaultCloseData = newBookingDefaults();
-
-  const handleUpdate = (bookingId, approveStatus) => {
-    // Example of updating the row with new data
-    const updatedRow = { enquiryStatus: approveStatus }; // Simulate an updated status
-    handleEnqRowUpdate(bookingId, updatedRow);
-  };
 
   useEffect(() => {
-    const cityData = userService.getFromAndToCities()
-    setTimeout(() => {
-      cityData.then((result) => {
-        setFdata(result.fromCities);
-        setTdata(result.toCities);
+    let active = true;
+    userService.getFromAndToCities()
+      .then((result) => {
+        if (!active) return;
+        setFdata(result?.fromCities || []);
+        setTdata(result?.toCities || []);
       })
-    }, 1000);
+      .catch((error) => console.error('Failed to load cities:', error));
+    return () => { active = false; };
   }, []);
 
-
-  // Look up the freight whenever either city changes (both must be known cities).
-  useEffect(() => {
-    let cancelled = false;
-    const { fromCityId, toCityId } = userDetails;
-    if (fromCityId && toCityId) {
-      userService.getFromAndToCitiesPrice(fromCityId, toCityId)
-        .then((data) => {
-          if (cancelled) return; // a newer city pair was picked meanwhile
-          const freight = toAmount(data);
-          setUserDetails((prevState) => ({
-            ...prevState,
-            // No listed price: clear the old route's totals so the user enters a fresh total.
-            priceDetails: freight > 0
-              ? { ...prevState.priceDetails, frieghtCharges: freight }
-              : { ...prevState.priceDetails, frieghtCharges: 0, serviceCharge: 0, taxamt: 0, totalCharges: 0 },
-          }));
-        })
-        .catch((error) => console.error('Failed to fetch price details:', error));
-    }
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userDetails.fromCityId, userDetails.toCityId]);
-
-  // Recalculate service charge, GST and total from freight + booking type.
-  // pickupType/deliveryType and the per-leg charges are kept exactly as they were sent before
-  // (the old `=== 1` number checks never matched the string booking type, so they were always 1 / 0).
-  useEffect(() => {
-    if (!(userDetails.fromCityId && userDetails.toCityId)) return;
-    if (toAmount(userDetails.priceDetails.frieghtCharges) === 0) return; // total is entered by hand
-    const price = calculateBookingPrice(userDetails.priceDetails.frieghtCharges, userDetails.serviceType);
-    setUserDetails((prevState) => ({
-      ...prevState,
-      pickupType: 1,
-      deliveryType: 1,
-      priceDetails: { ...prevState.priceDetails, ...price, pickupCharge: 0, doordelCharge: 0 },
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userDetails.serviceType, userDetails.priceDetails.frieghtCharges,
-    userDetails.fromCityId, userDetails.toCityId]);
-
-  const handleConvertClick = (row) => {
-    setSelectedRow(row);
-    const fromCityVer = formCityData.find((city) => city.location === row.fromCity);
-    const fromCityId = fromCityVer !== undefined ? fromCityVer.id : null;
-    const toCityVer = toCityData.find((city) => city.location === row.toCity);
-    const toCityId = toCityVer !== undefined ? toCityVer.id : 0;
-    const toCityShortcode= toCityVer !== undefined ? toCityVer.shortcode : " ";
-    const fromCityShortcode= fromCityVer !== undefined ? fromCityVer.shortcode : " ";
-    setUserDetails({
-      senderName: row.senderName,
-      senderMobileNumber: row.senderMobileNumber,
-      toLocation: row.toCity,
-      fromLocation: row.fromCity,
-      senderEmail: row.senderEmail,
-      fromCityId,
-      toCityId,
-      fromCityShortCode: fromCityShortcode,
-      toCityShortcode: toCityShortcode,
-      // bookingDate: row.bookingDate ? moment(row.bookingDate, 'MM/dd/yyyy').toDate() : null,
-      bookingDate: row.bookingDate,
-      damageScheme :'N',
-      assureScheme : 'N',
-      pickupType: userDetails.serviceType ===1 || userDetails.serviceType ===2 ? 2 : 1,
-      deliveryType: userDetails.serviceType ===1 || userDetails.serviceType ===3 ? 2 : 1,
-      // serviceType : "",
-      priceDetails: {
-        totalCharges: updatedValue,
-        frieghtCharges: userDetails.priceData,
-        taxamt: userDetails.taxamt,
-        deliveryCharge: 0,
-        pickupCharge: userDetails.serviceType ===1 || userDetails.serviceType ===2 ? 600 : 0,
-        doordelCharge: userDetails.serviceType ===1 || userDetails.serviceType ===3 ? 600 : 0,
-        damageCharge: 0,
-      },
-
+  // ---- Convert -------------------------------------------------------------
+  const handleConverted = (result) => {
+    const booking = result?.booking ?? result;
+    handleEnqRowUpdate(convertRow.id, {
+      enquiryStatus: ENQUIRY_CONVERTED,
+      convertedTrackId: booking?.trackId ?? null,
     });
-    setOpenDialog(true);
+    setConvertRow(null);
   };
 
-  const handleApprove = (row) => {
-    setSelectedRow(row);
-    setDialogOpen(true); // Open the dialog
+  // ---- Status --------------------------------------------------------------
+  const openStatusDialog = (row) => {
+    setStatusRow(row);
+    setSelectedStatus(row.enquiryStatus && row.enquiryStatus !== ENQUIRY_CONVERTED ? row.enquiryStatus : '');
+    setStatusError('');
   };
-  const handleCloseDialog = () => {
-    setDialogOpen(false); // Close the dialog
-    setSelectedRow(null); // Clear the selected row
-    setUserDetails(defaultCloseData);
-    setSelectedStatus(""); // Reset the selected status
+  const closeStatusDialog = () => {
+    if (statusSaving) return;
+    setStatusRow(null);
+    setSelectedStatus('');
+    setStatusError('');
   };
-
-  const handleCloseDialogConvert = () => {
-    setOpenDialog(false);
-    setSelectedOption(0)
-    setUserDetails(defaultCloseData);
-  };
-  const handleSubmit = async () => {
+  const handleStatusSave = async () => {
+    if (statusSaving || !statusRow || !selectedStatus) return;
+    setStatusError('');
     try {
-      const enqId = selectedRow.id; // Example booking ID
-      const enqStatus = selectedStatus; // Example tracking status
-      const result = await userService.approveEnqiry(enqId, enqStatus);
-      handleUpdate(result.id, result.enquiryStatus)
-      alert("Enquiry Submited successfully!");
-      handleCloseDialog();
+      setStatusSaving(true);
+      const result = await userService.approveEnqiry(statusRow.id, selectedStatus);
+      // Use the server's answer when it has one, else what was sent.
+      handleEnqRowUpdate(statusRow.id, { enquiryStatus: result?.enquiryStatus ?? selectedStatus });
+      setToast(`Enquiry status updated to ${ENQUIRY_STATUS_BY_CODE[result?.enquiryStatus ?? selectedStatus]?.label ?? selectedStatus}`);
+      setStatusRow(null);
+      setSelectedStatus('');
     } catch (error) {
-      alert("Failed to approve booking. Please try again.");
-      console.error("Approval Error:", error);
+      console.error("Status update failed:", error);
+      setStatusError(getFriendlyErrorMessage(error, "Failed to update the enquiry status. Please try again."));
+    } finally {
+      setStatusSaving(false);
     }
-  };
-  const validate = () => {
-    let emailError = "";
-    let fromCityError = "";
-    let toCityError = "";
-    let mobileError = "";
-    let nameError = "";
-    let otherFromCityError = "";
-    let otherToCityError = "";
-    let serviceTypeError = "";
-    const reg = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{3})+$/;
-    const pattern = new RegExp(/^[0-9\b]+$/);
-    if (
-      userDetails.serviceType === "" ||
-      userDetails.serviceType === undefined ||
-      userDetails.serviceType === "select"
-    ) {
-      serviceTypeError = "Please select Booking Type";
-    }
-    if (
-      userDetails.fromLocation === "" ||
-      userDetails.fromLocation === undefined ||
-      userDetails.fromLocation === "select" ||
-      (userDetails.fromLocation === userDetails.toLocation)
-    ) {
-      fromCityError = "Please select from location";
-    }
-    if (
-      userDetails.toLocation === "" ||
-      userDetails.toLocation === undefined ||
-      userDetails.toLocation === "select"
-    ) {
-      toCityError = "Please select to location";
-    }
-    if (
-      userDetails.fromLocation === 'Other' && userDetails.fromCityId === 0
-    ) {
-      otherFromCityError = "Please enter other location";
-    }
-    if (
-      userDetails.toLocation === "Other" && userDetails.toCityId === 0
-    ) {
-      otherToCityError = "Please enter other location";
-    }
-    if (
-      userDetails.senderEmail === "" ||
-      userDetails.senderEmail === undefined ||
-      reg.test(userDetails.senderEmail) === false
-    ) {
-      emailError = "Please enter Email";
-    }
-    if (
-      userDetails.senderMobileNumber === "" ||
-      userDetails.senderMobileNumber === undefined ||
-      pattern.test(userDetails.senderMobileNumber) === false ||
-      userDetails.senderMobileNumber.length !== 10
-    ) {
-      mobileError = "Please enter Mobile Number";
-    }
-    if (userDetails.senderName === "" || userDetails.senderName === undefined) {
-      nameError = "Please enter Name";
-    }
-
-    if (
-      mobileError ||
-      emailError ||
-      nameError ||
-      fromCityError ||
-      toCityError ||
-      otherFromCityError ||
-      otherToCityError ||
-      serviceTypeError
-    ) {
-      setDefaultState({
-        mobileError,
-        emailError,
-        nameError,
-        fromCityError,
-        toCityError,
-        otherFromCityError,
-        otherToCityError,
-        serviceTypeError
-      });
-      return false;
-    }
-    return true;
-  };
-  const handleConvert = async () => {
-    // validate();
-    // if (validate()) {
-    setOpenDialog(false);
-    try {
-    const enqId = selectedRow.id; // Example booking ID
-    const enqStatus = userDetails; // Example tracking status
-
-      const result = await userService.convertBooking(userDetails, enqId);
-      alert("Booking Converstion Submited  successfully!");
-      // Mark the enquiry as converted so the Convert button disables right away.
-      handleEnqRowUpdate(enqId, { enquiryStatus: ENQUIRY_CONVERTED });
-      console.log("Approval Result:", result);
-    } catch (error) {
-      alert("Failed to Convert Booking. Please try again.");
-      console.error("Approval Error:", error);
-    }
-    
-  };
-  const handleStatusChange = (event) => {
-    setSelectedStatus(event.target.value);
   };
 
-  const handleDate = (e) => {
-    setUserDetails((prevData) => ({
-      ...prevData,
-      bookingDate: e,
-    }));
-  }
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setUserDetails((prevData) => ({
-      ...prevData,
-      [name]: value,
-    }));
-  };
-
+  // ---- Table ---------------------------------------------------------------
+  // Paging is done on the server, so column sorting (which would only sort the rows on screen) is off.
   const columns = [
     {
       name: "Actions",
-      cell: (row) => {
-        const isConverted = row.enquiryStatus === ENQUIRY_CONVERTED;
-        return (
-          <div style={{ display: "flex", gap: "5px" }}>
-            <Button
-              onClick={() => handleConvertClick(row)}
-              className="btnRed"
-              style={{ width: "50px", fontSize: '10px' }}
-              disabled={isConverted}
-              title={isConverted ? 'Booking already converted' : 'Convert'}
-            >
-              Convert
-            </Button>
-            {/* <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" label="Convert" row={row}/> */}
-            <Button
-              onClick={() => handleApprove(row)}
-              className="btnRed-outlined"
-              style={{ width: "50px", fontSize: '10px' }}
-            >
-              Approve
-            </Button>
-          </div>
-        );
-      },
+      cell: (row) => (isConverted(row) ? (
+        <span className="text-muted" style={{ fontSize: 11 }}>Converted</span>
+      ) : (
+        <div style={{ display: "flex", gap: "5px" }}>
+          <Button onClick={() => setConvertRow(row)} className="btnRed"
+            style={{ width: "50px", fontSize: '10px' }} title="Convert to booking">
+            Convert
+          </Button>
+          <Button onClick={() => openStatusDialog(row)} className="btnRed-outlined"
+            style={{ width: "50px", fontSize: '10px' }} title="Update enquiry status">
+            Status
+          </Button>
+        </div>
+      )),
       ignoreRowClick: true,
       allowOverflow: true,
       button: true,
@@ -370,98 +210,111 @@ const PartialOrderView = ({
     },
     {
       name: "Enquiry Status",
-      selector: (row) => row.enquiryStatus,
       cell: (row) => {
         const status = ENQUIRY_STATUS_BY_CODE[row.enquiryStatus] || { label: "Unknown", color: "gray" };
+        const days = openForDays(row);
         return (
-          <span style={{ color: status.color, fontWeight: "bold" }}>
-            {status.label}
-          </span>
+          <div>
+            <span style={{ color: status.color, fontWeight: "bold" }}>{status.label}</span>
+            {isConverted(row) && row.convertedTrackId && (
+              <div style={{ fontSize: 11 }}>Booking {row.convertedTrackId}</div>
+            )}
+            {needsFollowUp(row) && (
+              <div style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>
+                Follow up: open {days} days
+              </div>
+            )}
+          </div>
         );
       },
-      sortable: true,
       grow: 2,
       minWidth: '170px',
     },
     {
       name: 'Name',
       selector: row => row.senderName,
-      sortable: true,
       grow: 2,
       minWidth: '160px',
     },
     {
-      name: 'MobileNumber',
-      selector: row => row.senderMobileNumber,
-      sortable: true,
-      minWidth: '150px',
+      name: 'Mobile Number',
+      cell: row => <ContactLinks mobile={row.senderMobileNumber} />,
+      minWidth: '190px',
     },
     {
       name: 'From',
       selector: row => row.fromCity,
-      sortable: true,
       minWidth: '140px',
     },
     {
       name: 'To',
       selector: row => row.toCity,
-      sortable: true,
       minWidth: '140px',
     },
     {
       name: 'Booking Date',
-      selector: row => row.bookingDate,
-      sortable: true,
-      minWidth: '140px',
+      cell: row => (bookingDatePassed(row) ? (
+        <span style={{ color: '#dc3545', fontWeight: 600 }} title="Booking date has passed">
+          {formatDate(row.bookingDate)} (passed)
+        </span>
+      ) : formatDate(row.bookingDate)),
+      minWidth: '150px',
     },
     {
       name: 'Enquiry Price',
-      // Sort by the number; show it as ₹ with Indian digit grouping, blank when not set.
-      selector: row => enqPriceNumber(row) ?? -1,
       cell: row => formatEnqPrice(row),
-      sortable: true,
       right: true,
       minWidth: '130px',
     },
     {
       name: 'Created Date',
-      selector: row => (row.createDate ? row.createDate.slice(0, 10) : ''),
-      sortable: true,
+      selector: row => formatDate(row.createDate),
       minWidth: '140px',
     },
     {
       name: 'Created By',
       selector: row => row.createdBy || '',
-      sortable: true,
       minWidth: '130px',
     },
     {
       name: 'Last Updated Date',
-      selector: row => (row.lastUpdateDate ? row.lastUpdateDate.slice(0, 10) : ''),
-      sortable: true,
+      selector: row => formatDate(row.lastUpdateDate),
       minWidth: '150px',
     },
     {
       name: 'Last Updated By',
       selector: row => row.lastUpdatedBy || '',
-      sortable: true,
       minWidth: '140px',
     }
   ];
+
+  // Open enquiries waiting too long get a soft highlight.
+  const conditionalRowStyles = [
+    { when: (row) => needsFollowUp(row), style: { backgroundColor: '#fff8e1' } },
+  ];
+
   const ExpandedComponent = ({ data }) => {
+    const status = ENQUIRY_STATUS_BY_CODE[data.enquiryStatus];
+    const type = bookingTypeInfo(data.serviceType);
     return (
       <DetailPanel>
+        <DetailRow label="Status"><b>{status?.label ?? 'Unknown'}</b></DetailRow>
+        {isConverted(data) && data.convertedTrackId && (
+          <DetailRow label="Booking"><b>{data.convertedTrackId}</b></DetailRow>
+        )}
         <DetailRow label="From City"><b>{data.fromCity}</b></DetailRow>
         <DetailRow label="To City"><b>{data.toCity}</b></DetailRow>
+        {type && <DetailRow label="Booking Type"><b>{type.label}</b></DetailRow>}
+        <DetailRow label="Booking Date"><b>{formatDate(data.bookingDate) || '-'}</b></DetailRow>
         <DetailRow label="Enquiry Price"><b>{formatEnqPrice(data) || '-'}</b></DetailRow>
-        <DetailRow label="Created Date"><b>{data.createDate}</b></DetailRow>
-        <DetailRow label="Mobile Number"><b>{data.senderMobileNumber}</b></DetailRow>
-        <DetailRow label="Email"><b>{data.senderEmail}</b></DetailRow>
+        <DetailRow label="Created Date"><b>{formatDate(data.createDate)}</b></DetailRow>
+        <DetailRow label="Mobile Number"><b><ContactLinks mobile={data.senderMobileNumber} /></b></DetailRow>
+        <DetailRow label="Email">
+          <b>{data.senderEmail ? <a href={`mailto:${data.senderEmail}`}>{data.senderEmail}</a> : '-'}</b>
+        </DetailRow>
       </DetailPanel>
     )
   };
-  // console.log(userDetails)
-  const handleSort = (column, sortDirection) => console.log(column.selector, sortDirection);
 
   const visibleColumns = columns.filter((c) => !hiddenColumns.includes(c.name));
   const openColMenu = (e) => setColMenuAnchor(e.currentTarget);
@@ -475,10 +328,57 @@ const PartialOrderView = ({
     closeColMenu();
   };
 
+  const statusUnchanged = !!statusRow && selectedStatus === statusRow.enquiryStatus;
+
+  // Chips: All, Follow-up, then each status present on this page, with counts.
+  const loadedRows = bookdata || [];
+  const filterChips = [
+    { key: FILTER_ALL, label: 'All', count: loadedRows.length },
+    { key: FILTER_FOLLOW_UP, label: 'Follow-up', count: loadedRows.filter(needsFollowUp).length, color: '#b45309' },
+    ...ENQUIRY_STATUSES
+      .map((s) => ({ key: s.code, label: s.label, color: s.color,
+        count: loadedRows.filter((r) => r.enquiryStatus === s.code).length }))
+      .filter((c) => c.count > 0 || c.key === statusFilter),
+  ];
+  const filteredRows = loadedRows.filter((r) => matchesFilter(r, statusFilter) && matchesSearch(r, search));
+  const filtering = statusFilter !== FILTER_ALL || search.trim() !== '';
+
   return (
     <>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: 4 }}>
+        {filterChips.map((c) => {
+          const selected = statusFilter === c.key;
+          return (
+            <Chip key={c.key} size="small" clickable
+              label={`${c.label} (${c.count})`}
+              onClick={() => setStatusFilter(selected && c.key !== FILTER_ALL ? FILTER_ALL : c.key)}
+              variant={selected ? 'filled' : 'outlined'}
+              sx={selected
+                ? { bgcolor: c.color || '#58151b', color: '#fff', fontWeight: 600, '&:hover': { bgcolor: c.color || '#58151b', opacity: 0.9 } }
+                : { borderColor: c.color || undefined, color: c.color || undefined }} />
+          );
+        })}
+        <TextField size="small" variant="standard" placeholder="Search name or mobile"
+          value={search} onChange={(e) => setSearch(e.target.value)}
+          sx={{ minWidth: 220, ml: 'auto' }}
+          InputProps={{
+            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+            endAdornment: search ? (
+              <InputAdornment position="end">
+                <IconButton size="small" onClick={() => setSearch('')} aria-label="Clear search">
+                  <ClearIcon fontSize="small" />
+                </IconButton>
+              </InputAdornment>
+            ) : null,
+          }} />
+      </div>
+      <div className="text-muted" style={{ fontSize: 12, marginBottom: 4 }}>
+        {filtering
+          ? `Showing ${filteredRows.length} of ${loadedRows.length} enquiries on this page. Filters and search apply to this page only.`
+          : 'Filters and search apply to the enquiries on this page only.'}
+      </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
-        <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" label="ADD"/>
+        <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" onAdded={onEnquiryAdded} />
         <Tooltip title="Show / hide columns">
           <IconButton onClick={openColMenu} size="small">
             <SettingsIcon fontSize="small" />
@@ -503,12 +403,17 @@ const PartialOrderView = ({
         <DataTable
           title="Booking Enquiry"
           columns={visibleColumns}
-          data={bookdata}
+          data={filteredRows}
+          noDataComponent={filtering
+            ? <div className="p-3">No enquiries on this page match the filter or search.</div>
+            : <div className="p-3">There are no enquiries to display.</div>}
           expandableRows expandableRowsComponent={ExpandedComponent}
+          conditionalRowStyles={conditionalRowStyles}
           pagination
           paginationServer={paginationServer}
           paginationTotalRows={paginationTotalRows}
           paginationDefaultPage={paginationDefaultPage}
+          paginationResetDefaultPage={paginationResetDefaultPage}
           paginationPerPage={paginationPerPage}
           paginationRowsPerPageOptions={[10, 25, 50, 100]}
           progressPending={progressPending}
@@ -516,169 +421,56 @@ const PartialOrderView = ({
           onChangeRowsPerPage={onChangeRowsPerPage}
           highlightOnHover
           pointerOnHover
-          onSort={handleSort}
         />
       </div>
-      {/* Dialog for Approve */}
-      <Dialog open={dialogOpen} onClose={handleCloseDialog}>
-        <DialogTitle>Approve Booking</DialogTitle>
-        <DialogContent className='mt-4'>
-          <p>Select a status for Enquiry ID: {selectedRow?.id}</p>
-          <Select
-            value={selectedStatus}
-            onChange={handleStatusChange}
-            fullWidth
-            variant="standard"
-          >
-            {ENQUIRY_STATUSES.map(({ code, label }) => (
-              <MenuItem key={code} value={code}>
-                {label}
-              </MenuItem>
+
+      {/* Update enquiry status */}
+      <Dialog open={!!statusRow} onClose={closeStatusDialog} fullWidth maxWidth="xs">
+        <DialogTitle>Update Enquiry Status</DialogTitle>
+        <DialogContent className='mt-3'>
+          <p className="mb-2">
+            {statusRow?.senderName ? `${statusRow.senderName} · ` : ''}Enquiry ID {statusRow?.id}
+          </p>
+          <Select value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)}
+            fullWidth variant="standard" displayEmpty>
+            <MenuItem value="" disabled>Select a status</MenuItem>
+            {SETTABLE_STATUSES.map(({ code, label }) => (
+              <MenuItem key={code} value={code}>{label}</MenuItem>
             ))}
           </Select>
+          <div className="text-muted mt-2" style={{ fontSize: 12 }}>
+            To turn the enquiry into a booking, use Convert.
+          </div>
+          {statusError && <Alert severity="error" sx={{ mt: 2 }}>{statusError}</Alert>}
         </DialogContent>
         <DialogActions>
-          <Button onClick={handleCloseDialog} className="btnRed">Cancel</Button>
-          <Button onClick={handleSubmit} className="btnRed-outlined" disabled={!selectedStatus}>Convert</Button>
+          <Button onClick={handleStatusSave} className="btnRed"
+            disabled={statusSaving || !selectedStatus || statusUnchanged}
+            startIcon={statusSaving ? <CircularProgress size={14} color="inherit" /> : null}>
+            {statusSaving ? 'Saving...' : 'Update'}
+          </Button>
+          <Button onClick={closeStatusDialog} className="btnRed-outlined" disabled={statusSaving}>Cancel</Button>
         </DialogActions>
       </Dialog>
-      {/* Dialog Component */}
-      <Dialog open={openDialog} onClose={handleCloseDialog} maxWidth={'xs'}>
-        <DialogTitle>Convert Booking</DialogTitle>
-        <DialogContent className='mt-4'>
-          <Box
-            sx={{
-              display: 'flex', // Enables horizontal layout
-              gap: 2,          // Adds space between the fields
-              flexWrap: 'wrap', // Wraps to the next row if needed
-            }}
-          >
-            <Box sx={{ width: '175px' }}>
-              <CustomSelect
-                name="fromCityId"
-                options={formCityData}
-                inval={userDetails.fromCityId}
-                fieldtype={"fromCityId"}
-                value1={"fromLocation"}
-                sh={"fromCityShortCode"}
-              />
-              {userDetails.fromCityId === null ? <span className='ml-2'>{userDetails.fromLocation} </span>: null }
-            </Box>
-            <Box sx={{ width: '175px' }}>
-              <CustomSelect
-                name="toCityId"
-                options={toCityData}
-                inval={userDetails.toCityId}
-                fieldtype={"toCityId"}
-                value1={"toLocation"}
-                sh={"toCityShortcode"}
-              />
-              {userDetails.toCityId === null ? <span className='ml-2'>{userDetails.toLocation} </span>: null }
-            </Box>
-            <Box sx={{ width: '175px' }}>
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Name"
-                name="senderName"
-                value={userDetails.senderName || ""}
-                onChange={handleChange}
-                margin="normal"
-              />
-            </Box>
-            <Box sx={{ width: '175px' }}>
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Mobile Number"
-                name="senderMobileNumber"
-                value={userDetails.senderMobileNumber || ""}
-                onChange={handleChange}
-                margin="normal"
-              />
-            </Box>
-            <Box sx={{ width: '175px' }}>
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Email"
-                name="senderEmail"
-                value={userDetails.senderEmail || ""}
-                onChange={handleChange}
-                margin="normal"
-              />
-            </Box>
-            <LocalizationProvider dateAdapter={AdapterDayjs}>
-              <DatePicker label="Booking Date"
-                name="bookingDate"
-                value={dayjs(userDetails.bookingDate)}
-                onChange={handleDate}
-                minDate={dayjs()}
-                slotProps={{ textField: { variant: "standard" } }}
-              />
-            </LocalizationProvider>
-            {/* Booking Type Dropdown */}
-            <Box sx={{ width: '175px' }}>
-              <FormControl fullWidth
-                variant="standard" margin="normal">
-                <InputLabel id="booking-type-label">Booking Type</InputLabel>
-                <Select
-                  labelId="booking-type-label"
-                  id="booking-type"
-                  name="serviceType"
-                  value={userDetails.serviceType || 'Select'}
-                  onChange={handleChange}
-                >
-                  <MenuItem value="">Select</MenuItem>
-                  <MenuItem value="1">Door-Door</MenuItem>
-                  <MenuItem value="4">Hub-Hub</MenuItem>
-                  <MenuItem value="2">Door-Hub</MenuItem>
-                  <MenuItem value="3">Hub-Door</MenuItem>
-                </Select>
-              </FormControl>
-            </Box>
-            <Box sx={{ width: '175px' }}>
-              <TextField
-                type="number"
-                fullWidth
-                variant="standard"
-                label="Price"
-                name="totalCharges"
-                value={userDetails.priceDetails.totalCharges}
-                onChange={handleChange}
-                margin="normal"
-                disabled
-              />
-            </Box>
-            {/* The price quoted in the enquiry (enqPrice), for comparison with the booking price. */}
-            <Box sx={{ width: '175px' }}>
-              <TextField
-                fullWidth
-                variant="standard"
-                label="Enquiry Price"
-                value={formatEnqPrice(selectedRow) || '-'}
-                margin="normal"
-                disabled
-                helperText={(() => {
-                  const quoted = enqPriceNumber(selectedRow);
-                  const booking = toAmount(userDetails.priceDetails?.totalCharges);
-                  if (quoted === null) return 'No price on the enquiry';
-                  if (booking > 0 && Math.round(quoted * 100) !== Math.round(booking * 100)) {
-                    return 'Differs from the booking price';
-                  }
-                  return 'Quoted in the enquiry';
-                })()}
-              />
-            </Box>
-          </Box>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleCloseDialogConvert} className="btnRed">Cancel</Button>
-          <Button onClick={handleConvert} className="btnRed-outlined">Convert Booking</Button>
-        </DialogActions>
-      </Dialog>
+
+      {/* Convert: the shared booking form, pre-filled from the enquiry */}
+      <AddEnquirypopup
+        fdata={formCityData}
+        tdata={toCityData}
+        bType="cBooking"
+        enquiry={convertRow}
+        open={!!convertRow}
+        onClose={() => setConvertRow(null)}
+        onAdded={handleConverted}
+      />
+
+      <Snackbar open={!!toast} autoHideDuration={4000} onClose={() => setToast('')}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Alert severity="success" onClose={() => setToast('')} sx={{ width: '100%' }}>{toast}</Alert>
+      </Snackbar>
     </>
   )
 }
 
+export { FILTER_FOLLOW_UP };
 export default PartialOrderView;

@@ -685,18 +685,18 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
             <div className="col-12 mt-3">
               <table className="table table-sm" style={{ maxWidth: 420 }}>
                 <thead>
-                  <tr><th /><th className="text-end">Current</th><th className="text-end">New (estimate)</th></tr>
+                  <tr><th /><th className="text-right">Current</th><th className="text-right">New (estimate)</th></tr>
                 </thead>
                 <tbody>
                   <tr>
                     <td>Tax (GST 18%)</td>
-                    <td className="text-end">₹{row.priceDetails?.taxamt ?? '-'}</td>
-                    <td className="text-end">₹{estTax}</td>
+                    <td className="text-right">₹{row.priceDetails?.taxamt ?? '-'}</td>
+                    <td className="text-right">₹{estTax}</td>
                   </tr>
                   <tr>
                     <td><b>Total</b></td>
-                    <td className="text-end">₹{row.totalCharges ?? '-'}</td>
-                    <td className="text-end"><b>₹{estTotal}</b></td>
+                    <td className="text-right">₹{row.totalCharges ?? '-'}</td>
+                    <td className="text-right"><b>₹{estTotal}</b></td>
                   </tr>
                 </tbody>
               </table>

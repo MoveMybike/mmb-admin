@@ -2,7 +2,8 @@ import React from "react";
 import { ToggleButton, ToggleButtonGroup } from "@mui/material";
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
-import OrderView from "./OrderView";
+import { useSearchParams } from "react-router-dom";
+import OrderView, { FILTER_ATTENTION } from "./OrderView";
 import SideNavComponent from "./SideNavComponent";
 
 function AllBookingTable() {
@@ -14,6 +15,9 @@ function AllBookingTable() {
   const [loading, setLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState('');
   const user = JSON.parse(localStorage.getItem('user'));
+  // ?filter=attention (from the dashboard) opens with the "Needs attention" chip selected.
+  const [searchParams] = useSearchParams();
+  const initialFilter = searchParams.get('filter') === 'attention' ? FILTER_ATTENTION : undefined;
 
   // City Managers are locked to their own city by the backend; they choose
   // whether to see bookings leaving it (From) or arriving at it (To).
@@ -51,7 +55,7 @@ function AllBookingTable() {
 
   React.useEffect(() => {
     fetchBookings(page, perPage, direction);
-  }, [user.jwt, page, perPage, direction, fetchBookings]);
+  }, [user?.jwt, page, perPage, direction, fetchBookings]);
 
   const handleDirectionChange = (_event, next) => {
     if (!next) return; // exclusive toggle: ignore deselect
@@ -124,6 +128,7 @@ function AllBookingTable() {
         bookdata={bookdata}
         onUpdateRow={handleRowUpdate}
         onBookingAdded={handleBookingAdded}
+        initialFilter={initialFilter}
         paginationServer
         paginationTotalRows={totalRows}
         paginationDefaultPage={page}

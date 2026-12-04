@@ -1,9 +1,9 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import DataTable from 'react-data-table-component';
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 
-import { Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, IconButton, Tooltip, Menu, ListItemIcon, ListItemText, Checkbox, Divider, TextField, Box, Stack, Typography, FormControl, InputLabel } from "@mui/material";
+import { Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, IconButton, Tooltip, Menu, ListItemIcon, ListItemText, Checkbox, Divider, TextField, Box, Stack, Typography, FormControl, InputLabel, Alert, Snackbar, CircularProgress, Chip, InputAdornment } from "@mui/material";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
@@ -13,11 +13,15 @@ import CheckIcon from "@mui/icons-material/Check";
 import WhatsAppIcon from "@mui/icons-material/WhatsApp";
 import ShareIcon from "@mui/icons-material/Share";
 import SettingsIcon from "@mui/icons-material/Settings";
+import SearchIcon from "@mui/icons-material/Search";
+import ClearIcon from "@mui/icons-material/Clear";
+import FileDownloadIcon from "@mui/icons-material/FileDownload";
+import ContactLinks from './ContactLinks';
+import { downloadCsv } from '../utils/csv';
 import AddEnquirypopup from './AddEnquirypopup';
 import EditBooking from './EditBooking';
-import { calculateBookingPrice, toAmount } from '../utils/bookingPrice';
+import { toAmount } from '../utils/bookingPrice';
 import { DetailPanel, DetailRow } from './DetailRow';
-import { UserContext, UserDispatchContext } from '../Context/MyContext';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
 
 // Once a booking reaches Booking Confirmed, the side outcomes (Postponed, No Response,
@@ -52,6 +56,91 @@ const isOperatorOnlyUser = () => {
   return roles.includes('ROLE_OPERATOR') && !roles.includes('ROLE_ADMIN');
 };
 
+const DOOR_PICKUP = 202;   // Station pickup: 201
+const DOOR_DELIVERY = 208; // Station delivery: 207 / 209
+const isDoorPickup = (row) => Number(row?.pickupType) === DOOR_PICKUP;
+const isDoorDelivery = (row) => Number(row?.deliveryType) === DOOR_DELIVERY;
+
+// Statuses the signed-in user may move this booking to (role and flow rules; the current one excluded).
+const allowedNextStatuses = (row) => {
+  if (!row) return [];
+  const admin = isAdminUser();
+  const cityManagerOnly = isCityManagerOnlyUser();
+  const operatorOnly = isOperatorOnlyUser();
+  const currentOrder = getBookingStatus(row.status).order;
+  return ALL_BOOKING_STATUSES.filter(({ code, order }) => {
+    if (code === row.status) return false;
+    if (cityManagerOnly && !CITY_MANAGER_APPROVE_CODES.includes(code)) return false;
+    // Operators only move a booking forward: show statuses after the current one.
+    if (operatorOnly && currentOrder !== undefined && order <= currentOrder) return false;
+    if (!admin && currentOrder >= BOOKING_CONFIRMED_ORDER && EXTRA_STATUS_CODES.includes(code)) return false;
+    if (!admin && code === STATUS.CL) return false; // Completed is admin-only
+    if (code === STATUS.RP) return isDoorPickup(row);   // Ready for Pickup: door pickups only
+    if (code === STATUS.OD) return isDoorDelivery(row); // Out for Delivery: door deliveries only
+    return true;
+  });
+};
+
+// Statuses that must say why.
+const REASON_REQUIRED = [STATUS.CN, STATUS.OH, STATUS.NR];
+
+const trimStr = (v) => (v === undefined || v === null ? '' : String(v).trim());
+const rupees = (v) => {
+  if (v === undefined || v === null || v === '') return '';
+  const n = Number(v);
+  return Number.isFinite(n) ? `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : String(v);
+};
+// ISO dates (2026-12-05 / 2026-12-05T…) shown as DD/MM/YYYY; anything else as it is.
+const isoDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? dayjs(v.slice(0, 10)) : null);
+const formatDate = (v) => {
+  const d = isoDay(v);
+  return d && d.isValid() ? d.format('DD/MM/YYYY') : (v ?? '');
+};
+
+// ---- Flags -------------------------------------------------------------------
+// Statuses before the bike is picked up: a booking date in the past means it was missed.
+const BEFORE_PICKUP = [STATUS.OP, STATUS.MC, STATUS.CC, STATUS.BC, STATUS.RP];
+const bookingDatePassed = (row) => {
+  if (!BEFORE_PICKUP.includes(row?.status)) return false;
+  const d = isoDay(row?.bookingDate);
+  return !!d && d.isValid() && d.isBefore(dayjs(), 'day');
+};
+// Postponed bookings whose postponed date is today or earlier: time to act on them.
+const postponedDateReached = (row) => {
+  if (row?.status !== STATUS.PP) return false;
+  const d = isoDay(row?.postponedDate);
+  return !!d && d.isValid() && !d.isAfter(dayjs(), 'day');
+};
+const needsAttention = (row) => bookingDatePassed(row) || postponedDateReached(row);
+
+// ---- Filter chips and search (current page only) -------------------------------
+const FILTER_ALL = 'ALL';
+const FILTER_ATTENTION = 'ATTENTION';
+const matchesFilter = (row, filter) => {
+  if (filter === FILTER_ALL) return true;
+  if (filter === FILTER_ATTENTION) return needsAttention(row);
+  return row?.status === filter;
+};
+// Name (any part, any case), Track ID, or mobile number (digits).
+const matchesSearch = (row, text) => {
+  const q = text.trim().toLowerCase();
+  if (!q) return true;
+  if (String(row?.senderName ?? '').toLowerCase().includes(q)) return true;
+  if (String(row?.trackId ?? '').toLowerCase().includes(q)) return true;
+  const qDigits = q.replace(/\D/g, '');
+  return qDigits.length > 0 && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
+};
+
+// Price lines for the expanded row; only non-zero charges are listed.
+const PRICE_LINES = [
+  ['frieghtCharges', 'Freight'],
+  ['serviceCharge', 'Door service'],
+  ['pickupCharge', 'Pickup Charge'],
+  ['deliveryCharge', 'Delivery Charge'],
+  ['doordelCharge', 'Door Delivery Charge'],
+  ['damageCharge', 'Damage Charge'],
+];
+
 const OrderView = ({
   bookdata,
   onUpdateRow,
@@ -64,16 +153,21 @@ const OrderView = ({
   progressPending = false,
   onChangePage,
   onChangeRowsPerPage,
+  initialFilter = FILTER_ALL,
 }) => {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedRow, setSelectedRow] = useState(null);
   const [selectedStatus, setSelectedStatus] = useState("");
   const [postponedDate, setPostponedDate] = useState("");
   const [approveComments, setApproveComments] = useState("");
+  const [approveSaving, setApproveSaving] = useState(false);
+  const [approveError, setApproveError] = useState("");
+  const [toast, setToast] = useState("");
+  // Filter chips and search: they work on the bookings loaded on this page only.
+  const [statusFilter, setStatusFilter] = useState(initialFilter);
+  const [search, setSearch] = useState("");
   const [formCityData, setFdata] = useState([]);
   const [toCityData, setTdata] = useState([]);
-  const userDetails = React.useContext(UserContext);
-  const setUserDetails = useContext(UserDispatchContext);
 
   // Audit columns are hidden by default; users can turn them on via the gear menu.
   const AUDIT_COLUMNS = ['Created Date', 'Created By', 'Last Updated Date', 'Last Updated By'];
@@ -97,34 +191,36 @@ const OrderView = ({
   }, [hiddenColumns]);
 
   useEffect(() => {
-      const cityData = userService.getFromAndToCities();
-      cityData.then((result) => {
-        setFdata(result.fromCities);
-        setTdata(result.toCities);
+    let active = true;
+    userService.getFromAndToCities()
+      .then((result) => {
+        if (!active) return;
+        setFdata(result?.fromCities || []);
+        setTdata(result?.toCities || []);
       })
-    }, []);
-
-
-  const handleUpdate = (bookingId, approveStatus) => {
-    const updatedRow = { status: approveStatus };
-    onUpdateRow(bookingId, updatedRow);
-  };
+      .catch((error) => console.error('Failed to load cities:', error));
+    return () => { active = false; };
+  }, []);
 
   const handleApprove = (row) => {
     setSelectedRow(row);
+    setApproveError("");
     setDialogOpen(true); // Open the dialog
   };
 
   const handleCloseDialog = () => {
+    if (approveSaving) return;
     setDialogOpen(false); // Close the dialog
     setSelectedRow(null); // Clear the selected row
     setSelectedStatus(""); // Reset the selected status
     setPostponedDate("");
     setApproveComments("");
+    setApproveError("");
   };
 
-  // "Postponed" requires a postponed date; comments stay optional.
+  // "Postponed" requires a postponed date; Cancelled / On Hold / No Response require a reason.
   const isPostponed = selectedStatus === STATUS.PP;
+  const reasonRequired = REASON_REQUIRED.includes(selectedStatus);
 
   // Local-time YYYY-MM-DD for a Date.
   const toDateStr = (d) => {
@@ -134,190 +230,184 @@ const OrderView = ({
   };
   const todayStr = toDateStr(new Date());
 
-  // Add Booking: look up the freight whenever either city changes (both must be known cities).
-  useEffect(() => {
-    let cancelled = false;
-    const { fromCityId, toCityId } = userDetails;
-    if (fromCityId && toCityId) {
-      userService.getFromAndToCitiesPrice(fromCityId, toCityId)
-        .then((data) => {
-          if (cancelled) return; // a newer city pair was picked meanwhile
-          const freight = toAmount(data);
-          setUserDetails((prevState) => ({
-            ...prevState,
-            // No listed price: clear the old route's totals so the user enters a fresh total.
-            priceDetails: freight > 0
-              ? { ...prevState.priceDetails, frieghtCharges: freight }
-              : { ...prevState.priceDetails, frieghtCharges: 0, serviceCharge: 0, taxamt: 0, totalCharges: 0 },
-          }));
-        })
-        .catch((error) => console.error('Failed to fetch price details:', error));
-    }
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userDetails.fromCityId, userDetails.toCityId]);
-
-  // Add Booking: recalculate service charge, GST and total from freight + booking type.
-  useEffect(() => {
-    if (!(userDetails.fromCityId && userDetails.toCityId)) return;
-    if (toAmount(userDetails.priceDetails.frieghtCharges) === 0) return; // total is entered by hand
-    const price = calculateBookingPrice(userDetails.priceDetails.frieghtCharges, userDetails.serviceType);
-    setUserDetails((prevState) => ({
-      ...prevState,
-      priceDetails: { ...prevState.priceDetails, ...price },
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userDetails.serviceType, userDetails.priceDetails.frieghtCharges,
-    userDetails.fromCityId, userDetails.toCityId]);
-
 
   const handleSubmit = async () => {
+    if (approveSaving || !selectedRow) return; // guards against a double click
+    setApproveError("");
+    const row = selectedRow;
+    const approveStatus = selectedStatus;
     try {
-      const bookingId = selectedRow.id; // Example booking ID
-      const trackingStatus = selectedRow.status; // Example tracking status
-      const approveStatus = selectedStatus; // Example approve status
-
+      setApproveSaving(true);
       const result = await userService.approveBookings(
-        bookingId,
-        trackingStatus,
+        row.id,
+        row.status, // current (tracking) status
         approveStatus,
         approveStatus === STATUS.PP ? postponedDate : "",
-        approveComments,
+        trimStr(approveComments),
       );
-      handleUpdate(result.id, result.bookingStatus);
-      alert("Booking approved successfully!");
-      handleCloseDialog();
-      console.log("Approval Result:", result);
+      // Update the row from the server's reply where it has the fields, else from what was sent.
+      const newStatus = result?.bookingStatus ?? result?.status ?? approveStatus;
+      const patch = { status: newStatus };
+      if (result?.lastUpdatedBy) patch.lastUpdatedBy = result.lastUpdatedBy;
+      if (result?.lastUpdateDate) patch.lastUpdateDate = result.lastUpdateDate;
+      onUpdateRow(row.id, patch);
+      setToast(`${row.trackId ?? 'Booking'} moved to ${getBookingStatus(newStatus).label}`);
+      setApproveSaving(false);
+      setDialogOpen(false);
+      setSelectedRow(null);
+      setSelectedStatus("");
+      setPostponedDate("");
+      setApproveComments("");
     } catch (error) {
-      alert(getFriendlyErrorMessage(error, "Failed to approve booking. Please try again."));
-      console.error("Approval Error:", error);
+      console.error("Status update failed:", error);
+      // Keep the dialog open with the choice made.
+      setApproveError(getFriendlyErrorMessage(error, "Failed to update the booking status. Please try again."));
+      setApproveSaving(false);
     }
   };
 
   const handleStatusChange = (event) => {
     setSelectedStatus(event.target.value);
-    if (event.target.value !== STATUS.PP) {
-      setPostponedDate("");
-      setApproveComments("");
-    }
+    setApproveError("");
+    if (event.target.value !== STATUS.PP) setPostponedDate("");
   };
+  // Paging is done on the server, so column sorting (which would only sort the rows on screen) is off.
   const columns = [
     {
       name: "Actions",
-      cell: (row) => (
-        <div style={{ display: 'flex', gap: '4px' }}>
-          <Button onClick={() => handleApprove(row)} className="btnRed" sx={{ fontSize: '10px' }}>
-            Approve
-          </Button>
-          <EditBooking row={row} onUpdated={onUpdateRow} fromCities={formCityData} toCities={toCityData} />
-        </div>
-      ),
+      cell: (row) => {
+        const canUpdate = allowedNextStatuses(row).length > 0;
+        return (
+          <div style={{ display: 'flex', gap: '4px' }}>
+            <Tooltip title={canUpdate ? 'Update booking status' : 'No status change available to you for this booking'}>
+              <span>
+                <Button onClick={() => handleApprove(row)} className="btnRed" sx={{ fontSize: '10px' }}
+                  disabled={!canUpdate}>
+                  Approve
+                </Button>
+              </span>
+            </Tooltip>
+            <EditBooking row={row} onUpdated={onUpdateRow} fromCities={formCityData} toCities={toCityData} />
+          </div>
+        );
+      },
       ignoreRowClick: true,
       allowOverflow: true,
       button: true,
       minWidth: '180px',
     },
     {
+      name: 'Track ID',
+      cell: row => (row.trackId ? (
+        <span style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600 }}>
+          {row.trackId}<CopyButton value={row.trackId} />
+        </span>
+      ) : ''),
+      minWidth: '150px',
+    },
+    {
       name: 'Name',
       selector: row => row.senderName,
-      sortable: true,
       grow: 2,
       minWidth: '160px',
     },
     {
       name: "Booking Status",
-      // Sort by position in the shipment flow; side statuses sort last.
-      selector: (row) => getBookingStatus(row.status).order ?? 1000,
       cell: (row) => {
         const status = getBookingStatus(row.status);
         return (
-          <span style={{ color: status.color, fontWeight: "bold" }}>
-            {status.label}
-          </span>
+          <div>
+            <span style={{ color: status.color, fontWeight: "bold" }}>{status.label}</span>
+            {postponedDateReached(row) && (
+              <div style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>
+                Postponed to {formatDate(row.postponedDate)}: due
+              </div>
+            )}
+          </div>
         );
       },
-      sortable: true,
       grow: 2,
       minWidth: '170px',
     },
     {
-      name: 'MobileNumber',
-      selector: row => row.senderMobileNumber,
-      sortable: true,
-      minWidth: '150px',
+      name: 'Mobile Number',
+      cell: row => <ContactLinks mobile={row.senderMobileNumber} />,
+      minWidth: '190px',
     },
     {
       name: 'From',
       selector: row => row.fromLocation,
-      sortable: true,
       minWidth: '140px',
     },
     {
       name: 'To',
       selector: row => row.toLocation,
-      sortable: true,
       minWidth: '140px',
     },
     {
       name: 'Booking Date',
-      selector: row => row.bookingDate,
-      sortable: true,
-      minWidth: '140px',
+      cell: row => (bookingDatePassed(row) ? (
+        <span style={{ color: '#dc3545', fontWeight: 600 }} title="Booking date passed before pickup">
+          {formatDate(row.bookingDate)} (passed)
+        </span>
+      ) : formatDate(row.bookingDate)),
+      minWidth: '150px',
+    },
+    {
+      name: 'Total',
+      cell: row => rupees(row.priceDetails?.totalCharges ?? row.totalCharges),
+      right: true,
+      minWidth: '120px',
     },
     {
       name: 'Created Date',
-      selector: row => (row.createDate ? row.createDate.slice(0, 10) : ''),
-      sortable: true,
+      selector: row => formatDate(row.createDate),
       minWidth: '140px',
     },
     {
       name: 'Created By',
       selector: row => row.createdBy || '',
-      sortable: true,
       minWidth: '130px',
     },
     {
       name: 'Last Updated Date',
-      selector: row => (row.lastUpdateDate ? row.lastUpdateDate.slice(0, 10) : ''),
-      sortable: true,
+      selector: row => formatDate(row.lastUpdateDate),
       minWidth: '150px',
     },
     {
       name: 'Last Updated By',
       selector: row => row.lastUpdatedBy || '',
-      sortable: true,
       minWidth: '140px',
     }
   ];
-  const DOOR_PICKUP = 202;   // Station pickup: 201
-  const DOOR_DELIVERY = 208; // Station delivery: 207
 
   const getServiceType = (data) => {
-    const pickup = data.pickupType == DOOR_PICKUP ? 'Door' : 'Station';
-    const delivery = data.deliveryType == DOOR_DELIVERY ? 'Door' : 'Station';
+    const pickup = isDoorPickup(data) ? 'Door' : 'Station';
+    const delivery = isDoorDelivery(data) ? 'Door' : 'Station';
     return pickup + ' - ' + delivery;
   };
 
+  // A door address as one line from its non-blank parts; null when no street/city is on file.
+  const joinAddress = (addr, keys) => {
+    if (!addr) return null;
+    const parts = keys.map((k) => trimStr(addr[k])).filter(Boolean);
+    const [streetKey, , , cityKey] = keys;
+    if (!trimStr(addr[streetKey]) && !trimStr(addr[cityKey])) return null;
+    return parts.join(', ');
+  };
+
   const getFromAddress = (data) => {
-    if (data.pickupType != DOOR_PICKUP) {
-      return 'Station';
-    }
-    if (data.fromAdress != null && data.fromAdress.streetDoorpick != null) {
-      return data.fromAdress.streetDoorpick + ' , ' + data.fromAdress.cityDoorpick
-        + ' , ' + data.fromAdress.stateDoorpick + ' , ' + data.fromAdress.zipDoorpick;
-    }
-    return 'Contact Customer for Pickup address';
+    if (!isDoorPickup(data)) return 'Station';
+    return joinAddress(data.fromAdress,
+      ['streetDoorpick', 'lmDoorpick', 'localityDoorpick', 'cityDoorpick', 'stateDoorpick', 'zipDoorpick'])
+      || 'Contact Customer for Pickup address';
   };
 
   const getToAddress = (data) => {
-    if (data.deliveryType != DOOR_DELIVERY) {
-      return 'Station';
-    }
-    if (data.toAdress != null && data.toAdress.streetDoordel != null) {
-      return data.toAdress.streetDoordel + ' , ' + data.toAdress.cityDoordel
-        + ' , ' + data.toAdress.stateDoordel + ' , ' + data.toAdress.zipDoordel;
-    }
-    return 'Contact Customer for Delivery address';
+    if (!isDoorDelivery(data)) return 'Station';
+    return joinAddress(data.toAdress,
+      ['streetDoordel', 'lmDoordel', 'localityDoordel', 'cityDoordel', 'stateDoordel', 'zipDoordel'])
+      || 'Contact Customer for Delivery address';
   };
 
   // Labels returned by the address helpers when there is no real address to copy.
@@ -376,11 +466,17 @@ const OrderView = ({
   const val = (v) => (v === null || v === undefined || v === '' ? '' : v);
 
   const buildShareText = (data) => {
-    const insurance = data.damageScheme === 'Y' ? 'Yes' : 'No';
-    const dateOfShipment = val(data.bookingDate);
-    const bikeCc = val(data.bikeCc ?? data.vehicleCc ?? data.cc);
+    // Insurance: either scheme counts; name the ones taken.
+    const schemes = [
+      data.damageScheme === 'Y' ? 'Damage' : null,
+      data.assureScheme === 'Y' ? 'Assure' : null,
+    ].filter(Boolean);
+    const insurance = schemes.length ? `Yes (${schemes.join(', ')})` : 'No';
+    const dateOfShipment = val(formatDate(data.bookingDate));
+    const bikeCc = val(data.bikeCC ?? data.bikeCc ?? data.vehicleCc ?? data.cc);
     const bikeNumber = val(data.bikeNumber ?? data.vehicleNumber ?? data.bikeRegNo);
-    const price = val(data.priceDetails?.totalCharges);
+    const total = rupees(data.priceDetails?.totalCharges ?? data.totalCharges);
+    const price = total ? `${total} (incl. GST)` : '';
     const note = val(data.note ?? data.remarks ?? data.remark);
 
     return [
@@ -488,17 +584,89 @@ const OrderView = ({
           <b>{toAddress}</b>
           {isRealAddress(toAddress) && <CopyButton value={toAddress} />}
         </DetailRow>
-        <DetailRow label="Created Date"><b>{data.createDate}</b></DetailRow>
+        <DetailRow label="Track ID">
+          <b>{data.trackId || '-'}</b>
+          {data.trackId && <CopyButton value={data.trackId} />}
+        </DetailRow>
+        <DetailRow label="Booking Date"><b>{formatDate(data.bookingDate) || '-'}</b></DetailRow>
+        {data.status === STATUS.PP && (
+          <DetailRow label="Postponed To"><b>{formatDate(data.postponedDate) || '-'}</b></DetailRow>
+        )}
+        <DetailRow label="Bike Number">
+          <b>{data.bikeNumber || '-'}</b>
+          {data.bikeNumber && <CopyButton value={data.bikeNumber} />}
+        </DetailRow>
+        <DetailRow label="Bike CC"><b>{data.bikeCC ?? data.bikeCc ?? '-'}</b></DetailRow>
+        <DetailRow label="Schemes">
+          <b>
+            {[data.damageScheme === 'Y' ? 'Damage' : null, data.assureScheme === 'Y' ? 'Assure' : null]
+              .filter(Boolean).join(', ') || 'None'}
+          </b>
+        </DetailRow>
+        <DetailRow label="Created Date"><b>{formatDate(data.createDate)}</b></DetailRow>
         <DetailRow label="Ph Number">
-          <b>{data.senderMobileNumber}</b>
+          <b><ContactLinks mobile={data.senderMobileNumber} /></b>
           {data.senderMobileNumber && <CopyButton value={data.senderMobileNumber} />}
         </DetailRow>
-        <DetailRow label="Email"><b>{data.senderEmail}</b></DetailRow>
-        <DetailRow label="Total Amt"><b>{data.priceDetails?.totalCharges}</b></DetailRow>
+        <DetailRow label="Email">
+          <b>{data.senderEmail ? <a href={`mailto:${data.senderEmail}`}>{data.senderEmail}</a> : '-'}</b>
+        </DetailRow>
+        {/* Price breakdown: non-zero charges, discount, GST and total */}
+        {PRICE_LINES
+          .filter(([k]) => toAmount(data.priceDetails?.[k]) > 0)
+          .map(([k, label]) => (
+            <DetailRow key={k} label={label}><b>{rupees(data.priceDetails[k])}</b></DetailRow>
+          ))}
+        {toAmount(data.priceDetails?.discountAmount) > 0 && (
+          <DetailRow label="Store Discount"><b>− {rupees(data.priceDetails.discountAmount)}</b></DetailRow>
+        )}
+        {toAmount(data.priceDetails?.taxamt) > 0 && (
+          <DetailRow label="GST"><b>{rupees(data.priceDetails.taxamt)}</b></DetailRow>
+        )}
+        <DetailRow label="Total Amt"><b>{rupees(data.priceDetails?.totalCharges ?? data.totalCharges) || '-'}</b></DetailRow>
       </DetailPanel>
     )
   };
-  const handleSort = (column, sortDirection) => console.log(column.selector, sortDirection);
+
+  // ---- Chips, search, CSV ----------------------------------------------------
+  const loadedRows = bookdata || [];
+  const filterChips = [
+    { key: FILTER_ALL, label: 'All', count: loadedRows.length },
+    { key: FILTER_ATTENTION, label: 'Needs attention', count: loadedRows.filter(needsAttention).length, color: '#dc3545' },
+    ...ALL_BOOKING_STATUSES
+      .map((s) => ({ key: s.code, label: s.label, color: s.color,
+        count: loadedRows.filter((r) => r.status === s.code).length }))
+      .filter((c) => c.count > 0 || c.key === statusFilter),
+  ];
+  const filteredRows = loadedRows.filter((r) => matchesFilter(r, statusFilter) && matchesSearch(r, search));
+  const filtering = statusFilter !== FILTER_ALL || search.trim() !== '';
+
+  const CSV_COLUMNS = [
+    { header: 'Track ID', value: (r) => r.trackId },
+    { header: 'Status', value: (r) => getBookingStatus(r.status).label },
+    { header: 'Name', value: (r) => r.senderName },
+    { header: 'Mobile Number', value: (r) => r.senderMobileNumber },
+    { header: 'Email', value: (r) => r.senderEmail },
+    { header: 'From', value: (r) => r.fromLocation },
+    { header: 'To', value: (r) => r.toLocation },
+    { header: 'Booking Date', value: (r) => formatDate(r.bookingDate) },
+    { header: 'Service Type', value: (r) => getServiceType(r) },
+    { header: 'Pickup Address', value: (r) => getFromAddress(r) },
+    { header: 'Delivery Address', value: (r) => getToAddress(r) },
+    { header: 'Bike Number', value: (r) => r.bikeNumber },
+    { header: 'Bike CC', value: (r) => r.bikeCC ?? r.bikeCc },
+    { header: 'Damage Scheme', value: (r) => (r.damageScheme === 'Y' ? 'Yes' : 'No') },
+    { header: 'Assure Scheme', value: (r) => (r.assureScheme === 'Y' ? 'Yes' : 'No') },
+    { header: 'GST', value: (r) => r.priceDetails?.taxamt },
+    { header: 'Total', value: (r) => r.priceDetails?.totalCharges ?? r.totalCharges },
+    { header: 'Created Date', value: (r) => formatDate(r.createDate) },
+    { header: 'Created By', value: (r) => r.createdBy },
+    { header: 'Last Updated Date', value: (r) => formatDate(r.lastUpdateDate) },
+    { header: 'Last Updated By', value: (r) => r.lastUpdatedBy },
+  ];
+  const handleExport = () => {
+    downloadCsv(`bookings-${dayjs().format('YYYY-MM-DD-HHmm')}.csv`, filteredRows, CSV_COLUMNS);
+  };
 
   const visibleColumns = columns.filter((c) => !hiddenColumns.includes(c.name));
   const openColMenu = (e) => setColMenuAnchor(e.currentTarget);
@@ -514,7 +682,47 @@ const OrderView = ({
 
   return (
     <>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: 4 }}>
+        {filterChips.map((c) => {
+          const selected = statusFilter === c.key;
+          return (
+            <Chip key={c.key} size="small" clickable
+              label={`${c.label} (${c.count})`}
+              onClick={() => setStatusFilter(selected && c.key !== FILTER_ALL ? FILTER_ALL : c.key)}
+              variant={selected ? 'filled' : 'outlined'}
+              sx={selected
+                ? { bgcolor: c.color || '#58151b', color: '#fff', fontWeight: 600, '&:hover': { bgcolor: c.color || '#58151b', opacity: 0.9 } }
+                : { borderColor: c.color || undefined, color: c.color || undefined }} />
+          );
+        })}
+        <TextField size="small" variant="standard" placeholder="Search name, mobile or Track ID"
+          value={search} onChange={(e) => setSearch(e.target.value)}
+          sx={{ minWidth: 250, ml: 'auto' }}
+          InputProps={{
+            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+            endAdornment: search ? (
+              <InputAdornment position="end">
+                <IconButton size="small" onClick={() => setSearch('')} aria-label="Clear search">
+                  <ClearIcon fontSize="small" />
+                </IconButton>
+              </InputAdornment>
+            ) : null,
+          }} />
+      </div>
+      <div className="text-muted" style={{ fontSize: 12, marginBottom: 4 }}>
+        {filtering
+          ? `Showing ${filteredRows.length} of ${loadedRows.length} bookings on this page. Filters, search and export apply to this page only.`
+          : 'Filters, search and export apply to the bookings on this page only.'}
+      </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
+        <Tooltip title={filtering ? 'Download the filtered bookings as CSV' : 'Download the bookings on this page as CSV'}>
+          <span>
+            <Button size="small" startIcon={<FileDownloadIcon />} onClick={handleExport}
+              disabled={filteredRows.length === 0} sx={{ fontSize: '11px' }}>
+              Export CSV
+            </Button>
+          </span>
+        </Tooltip>
         <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="booking" onAdded={onBookingAdded} />
         <Tooltip title="Show / hide columns">
           <IconButton onClick={openColMenu} size="small">
@@ -540,7 +748,13 @@ const OrderView = ({
         <DataTable
           title="ALL Bookings"
           columns={visibleColumns}
-          data={bookdata}
+          data={filteredRows}
+          noDataComponent={filtering
+            ? <div className="p-3">No bookings on this page match the filter or search.</div>
+            : <div className="p-3">There are no bookings to display.</div>}
+          conditionalRowStyles={[
+            { when: (row) => needsAttention(row), style: { backgroundColor: '#fdecea' } },
+          ]}
           expandableRows expandableRowsComponent={ExpandedComponent}
           pagination
           paginationServer={paginationServer}
@@ -554,16 +768,20 @@ const OrderView = ({
           onChangeRowsPerPage={onChangeRowsPerPage}
           highlightOnHover
           pointerOnHover
-          onSort={handleSort}
         />
       </div>
 
       {/* Dialog for Approve */}
       <Dialog open={dialogOpen} onClose={handleCloseDialog} fullWidth maxWidth="sm">
-        <DialogTitle sx={{ pb: 0.5 }}>Approve Booking</DialogTitle>
+        <DialogTitle sx={{ pb: 0.5 }}>Update Booking Status</DialogTitle>
         <DialogContent sx={{ pt: 2 }}>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Booking ID: <strong>{selectedRow?.id}</strong>
+            {selectedRow?.trackId ? <><strong>{selectedRow.trackId}</strong> · </> : null}
+            {selectedRow?.senderName ? <>{selectedRow.senderName} · </> : null}
+            Current status:{' '}
+            <strong style={{ color: getBookingStatus(selectedRow?.status).color }}>
+              {getBookingStatus(selectedRow?.status).label}
+            </strong>
           </Typography>
 
           <Stack spacing={2.5}>
@@ -579,23 +797,10 @@ const OrderView = ({
                 <MenuItem value="" disabled>
                   Select Status
                 </MenuItem>
-                {/* Dynamically rendered options.
-                    The booking's current status is hidden. "Ready for Pickup" (RP)
+                {/* The booking's current status is hidden. "Ready for Pickup" (RP)
                     only shows for door pickups, "Out for Delivery" (OD) only for
                     door deliveries. */}
-                {ALL_BOOKING_STATUSES
-                  .filter(({ code, order }) => {
-                    if (code === selectedRow?.status) return false;
-                    if (isCityManagerOnlyUser() && !CITY_MANAGER_APPROVE_CODES.includes(code)) return false;
-                    // Operators only move a booking forward: show statuses after the current one.
-                    const currentOrder = getBookingStatus(selectedRow?.status).order;
-                    if (isOperatorOnlyUser() && currentOrder !== undefined && order <= currentOrder) return false;
-                    if (!isAdminUser() && currentOrder >= BOOKING_CONFIRMED_ORDER && EXTRA_STATUS_CODES.includes(code)) return false;
-                    if (!isAdminUser() && code === STATUS.CL) return false; // Closed is admin-only
-                    if (code === STATUS.RP) return selectedRow?.pickupType == DOOR_PICKUP;
-                    if (code === STATUS.OD) return selectedRow?.deliveryType == DOOR_DELIVERY;
-                    return true;
-                  })
+                {allowedNextStatuses(selectedRow)
                   .map(({ code, label }) => (
                     <MenuItem key={code} value={code}>
                       {label}
@@ -644,41 +849,55 @@ const OrderView = ({
                       }}
                     />
                   </LocalizationProvider>
-                  <TextField
-                    label="Comments"
-                    placeholder="Write comment about user.."
-                    fullWidth
-                    multiline
-                    minRows={2}
-                    maxRows={4}
-                    size="small"
-                    value={approveComments}
-                    onChange={(e) => setApproveComments(e.target.value)}
-                    sx={{ "& .MuiInputBase-root": { minHeight: 72 } }}
-                  />
-                  
                 </Stack>
               </Box>
             )}
+
+            {/* Comments for every status; a reason is required for Cancelled / On Hold / No Response. */}
+            {selectedStatus && (
+              <TextField
+                label={reasonRequired ? "Reason (required)" : "Comments (optional)"}
+                placeholder={reasonRequired ? "Why is this booking being moved to this status?" : "Add a note about this change"}
+                fullWidth
+                multiline
+                minRows={2}
+                maxRows={4}
+                size="small"
+                value={approveComments}
+                onChange={(e) => setApproveComments(e.target.value)}
+                error={reasonRequired && !trimStr(approveComments)}
+                helperText={reasonRequired && !trimStr(approveComments) ? "Enter a reason" : " "}
+              />
+            )}
+            {approveError && <Alert severity="error">{approveError}</Alert>}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={handleCloseDialog}>Cancel</Button>
+          <Button onClick={handleCloseDialog} disabled={approveSaving}>Cancel</Button>
           <Button
             onClick={handleSubmit}
             variant="contained"
             color="primary"
+            startIcon={approveSaving ? <CircularProgress size={14} color="inherit" /> : null}
             disabled={
+              approveSaving ||
               !selectedStatus ||
-              (isPostponed && (!postponedDate || postponedDate < todayStr))
+              (isPostponed && (!postponedDate || postponedDate < todayStr)) ||
+              (reasonRequired && !trimStr(approveComments))
             }
           >
-            Submit
+            {approveSaving ? 'Saving...' : 'Update Status'}
           </Button>
         </DialogActions>
       </Dialog>
+
+      <Snackbar open={!!toast} autoHideDuration={4000} onClose={() => setToast('')}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
+        <Alert severity="success" onClose={() => setToast('')} sx={{ width: '100%' }}>{toast}</Alert>
+      </Snackbar>
     </>
   );
 }
 
+export { FILTER_ATTENTION };
 export default OrderView;

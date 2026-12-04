@@ -21,6 +21,22 @@ label {
   box-shadow: 0px 2px 2px rgba(0, 0, 0, 0.3);
 }
 
+/* Sign-in card: the logo (white lettering) on the navbar red, edge to edge at the top of the card. */
+.login-logo-band {
+  background-color: #b02a37;
+  margin: -40px -40px 20px;       /* cancel the card's 40px padding */
+  padding: 18px 20px;
+  border-radius: 2px 2px 0 0;
+  text-align: center;
+}
+.login-logo-band img {
+  display: block;
+  width: 100%;
+  max-width: 230px;
+  height: auto;
+  margin: 0 auto;
+}
+
 .profile-img-card {
   width: 96px;
   height: 96px;
@@ -224,6 +240,15 @@ body{
 }
 .dashboard-card .card-body{
   padding: 20px 16px;
+}
+/* Tiles are <button>s: keep the card look, and show where keyboard focus is. */
+button.dashboard-card{
+  font: inherit;
+  color: inherit;
+}
+.dashboard-card:focus-visible{
+  outline: 3px solid #b02a37;
+  outline-offset: 2px;
 }
 
 .btnRed{

@@ -4,14 +4,7 @@ import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import OrderView from "./OrderView";
 import SideNavComponent from "./SideNavComponent";
-import { STATUS, BOOKING_STATUS_BY_CODE } from "../constants/bookingStatus";
-
-// Headings for the dashboard cards; other codes fall back to the status label.
-const STATUS_TITLES = {
-  [STATUS.BC]: "Active Shipment",
-  [STATUS.RP]: "Ready for Pickup",
-  [STATUS.OD]: "Out for Delivery",
-};
+import { BOOKING_STATUS_BY_CODE } from "../constants/bookingStatus";
 
 function StatusBookingTable() {
   const { status } = useParams();
@@ -19,14 +12,31 @@ function StatusBookingTable() {
   const [bookdata, setBookdata] = React.useState();
   const [loading, setLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState('');
+  // Paging: server-side when the backend returns a page ({ content, totalCount }),
+  // otherwise the full list is paged in the browser.
+  const [page, setPage] = React.useState(1); // react-data-table pages are 1-based
+  const [perPage, setPerPage] = React.useState(50);
+  const [totalRows, setTotalRows] = React.useState(0);
+  const [serverPaged, setServerPaged] = React.useState(false);
   const user = JSON.parse(localStorage.getItem('user'));
+
+  // A new status starts again from page 1.
+  React.useEffect(() => { setPage(1); }, [status]);
 
   const load = React.useCallback(() => {
     setLoading(true);
     setLoadError('');
-    userService.getBookingsByStatus(status)
+    userService.getBookingsByStatus(status, page - 1, perPage) // backend pages are 0-based
       .then((result) => {
-        setBookdata(Array.isArray(result) ? result : (result?.content || []));
+        if (Array.isArray(result)) {
+          setServerPaged(false);
+          setBookdata(result);
+          setTotalRows(result.length);
+        } else {
+          setServerPaged(true);
+          setBookdata(result?.content || []);
+          setTotalRows(result?.totalCount ?? result?.totalElements ?? (result?.content || []).length);
+        }
       })
       .catch((error) => {
         console.error('Failed to load bookings by status', error);
@@ -34,11 +44,11 @@ function StatusBookingTable() {
         setLoadError(getFriendlyErrorMessage(error, 'Unable to load bookings.'));
       })
       .finally(() => setLoading(false));
-  }, [status]);
+  }, [status, page, perPage]);
 
   React.useEffect(() => {
     load();
-  }, [user.jwt, load]);
+  }, [user?.jwt, load]);
 
   const handleRowUpdate = (bookingId, updatedRowData) => {
     setBookdata((rows) =>
@@ -66,8 +76,8 @@ function StatusBookingTable() {
       : `New booking${track} was added. Find it under Bookings; it appears on this page once its status matches.`);
   };
 
-  const title = STATUS_TITLES[status]
-    || (BOOKING_STATUS_BY_CODE[status] ? BOOKING_STATUS_BY_CODE[status].label : `Bookings - ${status}`);
+  // The page heading is the status name used everywhere else (same as the dashboard tile).
+  const title = BOOKING_STATUS_BY_CODE[status] ? BOOKING_STATUS_BY_CODE[status].label : `Bookings - ${status}`;
 
   const renderContent = () => {
     if (loadError) {
@@ -101,6 +111,14 @@ function StatusBookingTable() {
           onUpdateRow={handleRowUpdate}
           onBookingAdded={handleBookingAdded}
           progressPending={loading}
+          {...(serverPaged ? {
+            paginationServer: true,
+            paginationTotalRows: totalRows,
+            paginationDefaultPage: page,
+            paginationPerPage: perPage,
+            onChangePage: (p) => setPage(p),
+            onChangeRowsPerPage: (size, p) => { setPerPage(size); setPage(p); },
+          } : {})}
         />
       </>
     );
@@ -113,8 +131,8 @@ function StatusBookingTable() {
       </div>
       <div className='col-md-10'>
         <div className="d-flex align-items-center mb-2" style={{ gap: '12px' }}>
-          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate('/home')}>
-            &larr; Back
+          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate('/')}>
+            &larr; Dashboard
           </button>
           <h5 className="mb-0">{title}</h5>
         </div>

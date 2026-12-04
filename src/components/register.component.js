@@ -3,6 +3,8 @@ import Form from "react-validation/build/form";
 import Input from "react-validation/build/input";
 import CheckButton from "react-validation/build/button";
 import { isEmail } from "validator";
+import { Link } from "react-router-dom";
+import logo from "../logo.png";
 
 import AuthService from "../services/auth.service";
 
@@ -156,11 +158,10 @@ export default class Register extends Component {
     return (
       <div className="col-md-12">
         <div className="card card-container">
-          <img
-            src="//ssl.gstatic.com/accounts/ui/avatar_2x.png"
-            alt="profile-img"
-            className="profile-img-card"
-          />
+          <div className="login-logo-band">
+            <img src={logo} alt="Move My Bike" />
+          </div>
+          <h5 className="text-center mb-3">Create an account</h5>
 
           <Form
             onSubmit={this.handleRegister}
@@ -257,6 +258,16 @@ export default class Register extends Component {
                 >
                   {this.state.message}
                 </div>
+                {this.state.successful && (
+                  <div className="text-center">
+                    <Link to="/login">Go to Login</Link>
+                  </div>
+                )}
+              </div>
+            )}
+            {!this.state.successful && (
+              <div className="text-center" style={{ fontSize: 14 }}>
+                Already have an account? <Link to="/login">Login</Link>
               </div>
             )}
             <CheckButton

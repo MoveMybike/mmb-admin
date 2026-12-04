@@ -1,32 +1,17 @@
 import React, { Component } from "react";
-import {
-  Nav,
-  Navbar,
-  NavbarBrand,
-  NavbarToggler,
-  Collapse,
-  NavItem,
-  UncontrolledDropdown,
-  DropdownToggle,
-  DropdownMenu,
-  DropdownItem,
-} from "reactstrap";
-import { NavLink , Link } from "react-router-dom";
+import { Nav, Navbar, NavbarToggler, Collapse, NavItem } from "reactstrap";
+import { NavLink } from "react-router-dom";
+import { readStoredRoles, canSeeEnquiries, canSeeMasterData, canManageUsers } from "../common/roles";
 
+// `end` so "/" (Dashboard) is only highlighted on the dashboard itself, not on every page.
 const renderLink = ({ to, label }) => (
-  <NavLink key={to} className="nav-link" to={to}>
+  <NavLink key={to} className="nav-link" to={to} end={to === "/"}>
     {label}
   </NavLink>
 );
 
-// Roles come from the stored login user (set by AuthService.login).
-const readStoredRoles = () => {
-  try {
-    return JSON.parse(localStorage.getItem("user"))?.roles || [];
-  } catch (e) {
-    return [];
-  }
-};
+const DASHBOARD_LINK = { to: "/", label: "Dashboard" };
+
 
 export class SideNavComponent extends Component {
   constructor(props) {
@@ -44,35 +29,18 @@ export class SideNavComponent extends Component {
   }
   render() {
     const roles = readStoredRoles();
-    const hasRole = (...names) => names.some((n) => roles.includes(n));
 
-    // City Managers: Bookings only. Operators: Bookings only.
-    // Everyone else (Admin, Booking Agent, ...) keeps the full menu.
-    const isCityManagerOnly =
-      hasRole("ROLE_CITY_MANAGER") && !hasRole("ROLE_ADMIN", "ROLE_OPERATOR", "ROLE_BOOKING_AGENT");
-    const isOperatorOnly = hasRole("ROLE_OPERATOR") && !hasRole("ROLE_ADMIN");
-
-    const operatorLinks = [
+    // Same rules as the routes (src/common/roles.js), so a menu link never leads to "no access".
+    const links = [
+      DASHBOARD_LINK,
       { to: "/bookings", label: "Bookings" },
-      { to: "/enquiries", label: "Booking Enquiry" },
-    ];
-    const fullLinks = [
-      { to: "/bookings", label: "Bookings" },
-      { to: "/enquiries", label: "Booking Enquiry" },
-      { to: "/fromCities", label: "From City" },
-      { to: "/toCities", label: "To City" },
-      { to: "/prices", label: "Price" },
-      { to: "/users", label: "User Management" },
-    ];
-
-    let content;
-    if (isCityManagerOnly) {
-      content = [{ to: "/bookings", label: "Bookings" }].map(renderLink);
-    } else if (isOperatorOnly) {
-      content = operatorLinks.map(renderLink);
-    } else {
-      content = fullLinks.map(renderLink);
-    }
+      canSeeEnquiries(roles) && { to: "/enquiries", label: "Booking Enquiry" },
+      canSeeMasterData(roles) && { to: "/fromCities", label: "From City" },
+      canSeeMasterData(roles) && { to: "/toCities", label: "To City" },
+      canSeeMasterData(roles) && { to: "/prices", label: "Price" },
+      canManageUsers(roles) && { to: "/users", label: "User Management" },
+    ].filter(Boolean);
+    const content = links.map(renderLink);
 
     return (
       <Navbar dark expand="md" id="main-nav" >
@@ -80,7 +48,7 @@ export class SideNavComponent extends Component {
           onClick={this.toggle}
           style={{ position: "absolute", right: "10px" }}
         />
-        <Collapse isOpen={this.state.isNavOpen} navbar>
+        <Collapse isOpen={this.state.isOpen} navbar>
           <Nav navbar className="sideNav">
             <NavItem>{content}</NavItem>
           </Nav>

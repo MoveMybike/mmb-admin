@@ -1,5 +1,5 @@
 import React, { Component } from "react";
-import { Routes, Route, Link } from "react-router-dom";
+import { Routes, Route, Link, Navigate } from "react-router-dom";
 import "bootstrap/dist/css/bootstrap.min.css";
 import "./App.css";
 
@@ -9,12 +9,11 @@ import Login from "./components/login.component";
 import Register from "./components/register.component";
 import Home from "./components/home.component";
 import Profile from "./components/profile.component";
-import BoardUser from "./components/board-user.component";
-import BoardModerator from "./components/board-moderator.component";
-import BoardAdmin from "./components/board-admin.component";
 
 import AuthVerify from "./common/auth-verify";
 import EventBus from "./common/EventBus";
+import RequireAuth from "./common/RequireAuth";
+import { canSeeEnquiries, canSeeMasterData, canManageUsers, primaryRoleLabel } from "./common/roles";
 import AllBookingTable from "./components/AllBookingTable";
 import StatusBookingTable from "./components/StatusBookingTable";
 import FromCityDataTable from "./components/FromCityDataTable";
@@ -31,54 +30,40 @@ class App extends Component {
     this.logOut = this.logOut.bind(this);
 
     this.state = {
-      showModeratorBoard: false,
-      showAdminBoard: false,
-      showCityManagerMenu: false,
-      showOperatorMenu: false,
-      currentUser: undefined,
+      currentUser: AuthService.getValidUser() || undefined,
     };
   }
 
   componentDidMount() {
-    const user = AuthService.getCurrentUser();
-
-    if (user) {
-      this.setState({
-        currentUser: user,
-        showModeratorBoard: user.roles.includes("ROLE_MODERATOR"),
-        showAdminBoard: user.roles.includes("ROLE_ADMIN"),
-        showCityManagerMenu: user.roles.includes("ROLE_CITY_MANAGER"),
-        showOperatorMenu: user.roles.includes("ROLE_OPERATOR") && !user.roles.includes("ROLE_ADMIN"),
-      });
-    }
-    
-    EventBus.on("logout", () => {
-      this.logOut();
-    });
+    // Keep the listeners so they can really be removed on unmount.
+    this.onLogout = EventBus.on("logout", (detail) => this.logOut(detail?.reason));
+    this.onLogin = EventBus.on("login", (user) => this.setState({ currentUser: user || AuthService.getCurrentUser() }));
   }
 
   componentWillUnmount() {
-    EventBus.remove("logout");
+    EventBus.remove("logout", this.onLogout);
+    EventBus.remove("login", this.onLogin);
   }
 
-  logOut() {
+  // reason: undefined (user clicked Logout), "expired" (token ran out / rejected) or
+  // "other-tab" (logged out in another browser tab).
+  logOut(reason) {
     AuthService.logout();
-    this.setState({
-      showModeratorBoard: false,
-      showAdminBoard: false,
-      showCityManagerMenu: false,
-      showOperatorMenu: false,
-      currentUser: undefined,
-    });
+    this.setState({ currentUser: undefined });
 
-    // Send the user to the login screen after an automatic/session logout.
-    if (window.location.pathname !== "/login") {
-      window.location.assign("/login");
-    }
+    // A full page load to the login screen also drops everything held in memory
+    // (booking lists, the half-filled booking form).
+    const here = window.location.pathname + window.location.search;
+    if (window.location.pathname === "/login") return;
+    let target = "/login";
+    if (reason === "expired") target = `/login?expired=1&next=${encodeURIComponent(here)}`;
+    else if (reason === "other-tab") target = "/login?reason=other-tab";
+    window.location.assign(target);
   }
 
   render() {
-    const { currentUser, showModeratorBoard, showAdminBoard, showCityManagerMenu, showOperatorMenu } = this.state;
+    const { currentUser } = this.state;
+    const roleText = currentUser ? primaryRoleLabel(currentUser.roles || []) : "";
 
     return (
       <UserProvider>
@@ -91,73 +76,22 @@ class App extends Component {
             alt="Bike parcel/ Transport / Shipping"
           />
           </Link>
-          <div className="navbar-nav mr-auto">
-            <li className="nav-item">
-              <Link to={"/home"} className="nav-link">
-                Home
-              </Link>
-            </li>
-
-            {showModeratorBoard && (
-              <li className="nav-item">
-                <Link to={"/mod"} className="nav-link">
-                  Moderator Board
-                </Link>
-              </li>
-            )}
-
-            {showAdminBoard && (
-              <li className="nav-item">
-                <Link to={"/admin"} className="nav-link">
-                  Admin
-                </Link>
-              </li>
-            )}
-
-            {showAdminBoard && (
-              <li className="nav-item">
-                <Link to={"/users"} className="nav-link">
-                  User Management
-                </Link>
-              </li>
-            )}
-
-            {showCityManagerMenu && (
-              <li className="nav-item">
-                <Link to={"/bookings"} className="nav-link">
-                  OrderView
-                </Link>
-              </li>
-            )}
-
-            {showOperatorMenu && (
-              <li className="nav-item">
-                <Link to={"/bookings"} className="nav-link">
-                  OrderView
-                </Link>
-              </li>
-            )}
-
-            {/* {currentUser && (
-              <li className="nav-item">
-                <Link to={"/user"} className="nav-link">
-                  User
-                </Link>
-              </li>
-            )} */}
-          </div>
+          <div className="navbar-nav mr-auto"></div>
 
           {currentUser ? (
-            <div className="navbar-nav ml-auto">
+            <div className="navbar-nav ml-auto align-items-center" style={{ gap: 8 }}>
               <li className="nav-item">
-                <Link to={"/profile"} className="nav-link">
+                <Link to={"/profile"} className="nav-link" title="Your profile">
                   {currentUser.username}
+                  {roleText && (
+                    <span className="badge badge-light ml-2" style={{ fontWeight: 500 }}>{roleText}</span>
+                  )}
                 </Link>
               </li>
               <li className="nav-item">
-                <a href="/login" className="nav-link" onClick={this.logOut}>
-                  LogOut
-                </a>
+                <button type="button" className="btn btn-sm btn-outline-light" onClick={() => this.logOut()}>
+                  Logout
+                </button>
               </li>
             </div>
           ) : (
@@ -167,7 +101,6 @@ class App extends Component {
                   Login
                 </Link>
               </li>
-
               <li className="nav-item">
                 <Link to={"/register"} className="nav-link">
                   Sign Up
@@ -179,21 +112,24 @@ class App extends Component {
 
         <div className="mt-3" style={{overflowX: 'hidden'}}>
           <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/home" element={<Home />} />
             <Route path="/login" element={<Login />} />
+
+            {/* Every other page needs a valid login; some also need a role. */}
+            <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
+            <Route path="/home" element={<Navigate to="/" replace />} />
+            <Route path="/profile" element={<RequireAuth><Profile /></RequireAuth>} />
+            <Route path="/bookings" element={<RequireAuth><AllBookingTable /></RequireAuth>} />
+            <Route path="/admin" element={<Navigate to="/bookings" replace />} />
+            <Route path="/bookings/status/:status" element={<RequireAuth><StatusBookingTable /></RequireAuth>} />
+            <Route path="/enquiries" element={<RequireAuth allow={canSeeEnquiries}><BookingEnquiryTable /></RequireAuth>} />
+            <Route path="/fromCities" element={<RequireAuth allow={canSeeMasterData}><FromCityDataTable /></RequireAuth>} />
+            <Route path="/toCities" element={<RequireAuth allow={canSeeMasterData}><ToCityDataTable /></RequireAuth>} />
+            <Route path="/prices" element={<RequireAuth allow={canSeeMasterData}><PriceDataTable /></RequireAuth>} />
+            <Route path="/users" element={<RequireAuth allow={canManageUsers}><UserManagementTable /></RequireAuth>} />
+
+            {/* Public sign-up (open to anyone who can reach the site). */}
             <Route path="/register" element={<Register />} />
-            <Route path="/profile" element={<Profile />} />
-            <Route path="/user" element={<BoardUser />} />
-            <Route path="/mod" element={<BoardModerator />} />
-            <Route path="/admin" element={<AllBookingTable />} />
-            <Route path="/bookings" element={<AllBookingTable />} />
-            <Route path="/bookings/status/:status" element={<StatusBookingTable />} />
-            <Route path="/fromCities" element={<FromCityDataTable />} />
-            <Route path="/toCities" element={<ToCityDataTable />} />
-            <Route path="/enquiries" element={<BookingEnquiryTable />} />
-            <Route path="/prices" element={<PriceDataTable />} />
-            <Route path="/users" element={<UserManagementTable />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </div>
 

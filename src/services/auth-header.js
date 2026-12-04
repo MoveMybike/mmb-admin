@@ -1,10 +1,14 @@
+// Authorization header for the signed-in user, read from storage at call time; {} when signed out.
 export default function authHeader() {
-  const user = JSON.parse(localStorage.getItem('user'));
+  let user = null;
+  try {
+    user = JSON.parse(localStorage.getItem('user'));
+  } catch (e) {
+    user = null;
+  }
 
   if (user && user.jwt) {
     return { Authorization: 'Bearer ' + user.jwt }; // for Spring Boot back-end
-    // return { 'x-access-token': user.accessToken };       // for Node.js Express back-end
-  } else {
-    return {};
   }
+  return {};
 }

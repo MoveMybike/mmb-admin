@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import {
   Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, TextField,
   InputLabel, FormControl, FormHelperText, FormControlLabel, Switch, Alert, Snackbar,
@@ -13,7 +13,7 @@ import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import "../App.css";
 import CustomSelect from './SelectComponent';
 import { UserContext, UserDispatchContext, newBookingDefaults } from "../Context/MyContext";
-import { BOOKING_TYPES, bookingTypeInfo, toAmount, GST_RATE } from "../utils/bookingPrice";
+import { BOOKING_TYPES, bookingTypeInfo, toAmount, GST_RATE, calculateBookingPrice } from "../utils/bookingPrice";
 import { getLoggedInUserName } from "../utils/currentUser";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/; // accepts .in, .co.in, .io, .com …
@@ -36,15 +36,127 @@ const DELIVERY_ADDRESS_FIELDS = [
 const trim = (v) => (v === undefined || v === null ? '' : String(v).trim());
 const isOtherCity = (id) => id === 0;
 const formatAmount = (n) => toAmount(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const round2 = (n) => Math.round(n * 100) / 100;
 
-const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
+const findCity = (cities, name) => {
+  const n = trim(name).toLowerCase();
+  return n ? (cities || []).find((c) => trim(c.location).toLowerCase() === n) : undefined;
+};
+
+// The enquiry's quoted price (enqPrice) as a number, or 0.
+const quotedPriceOf = (enquiry) => toAmount(enquiry?.enqPrice);
+
+// A booking form pre-filled from an enquiry, plus notes about anything that had to change.
+// A city that is not in the city list becomes "Other" (id 0) with its name kept, so the total
+// must be entered by hand instead of silently converting at ₹0.
+const bookingFromEnquiry = (enquiry, fromCities, toCities) => {
+  const notes = [];
+  const from = findCity(fromCities, enquiry.fromCity);
+  const to = findCity(toCities, enquiry.toCity);
+  const cityFields = (city, name, idKey, locKey, codeKey, label) => {
+    if (city) return { [idKey]: city.id, [locKey]: city.location, [codeKey]: city.shortcode };
+    if (!trim(name)) return {};
+    notes.push(`${label} city "${trim(name)}" is not in the city list: it is set as "Other" and the total must be entered.`);
+    return { [idKey]: 0, [locKey]: trim(name), [codeKey]: ' ' };
+  };
+
+  const d = dayjs(enquiry.bookingDate);
+  let bookingDate = new Date();
+  if (d.isValid() && !d.isBefore(dayjs(), 'day')) bookingDate = d.toDate();
+  else if (d.isValid()) notes.push(`The enquiry's booking date (${d.format('DD/MM/YYYY')}) has passed: it is set to today.`);
+
+  const quoted = quotedPriceOf(enquiry);
+  const base = newBookingDefaults();
+  return {
+    notes,
+    form: {
+      ...base,
+      senderName: trim(enquiry.senderName),
+      senderMobileNumber: trim(enquiry.senderMobileNumber).replace(/\D/g, '').slice(-10),
+      senderEmail: trim(enquiry.senderEmail),
+      ...cityFields(from, enquiry.fromCity, 'fromCityId', 'fromLocation', 'fromCityShortCode', 'From'),
+      ...cityFields(to, enquiry.toCity, 'toCityId', 'toLocation', 'toCityShortcode', 'To'),
+      bookingDate,
+      serviceType: bookingTypeInfo(enquiry.serviceType) ? String(enquiry.serviceType) : '',
+      // With an "Other" city the total is typed in: start from the quoted price.
+      priceDetails: { ...base.priceDetails, totalCharges: (!from || !to) && quoted > 0 ? quoted : 0 },
+    },
+  };
+};
+
+// Props:
+//  bType: 'booking' (Add Booking), 'pBooking' (Add Enquiry) or 'cBooking' (Convert an enquiry).
+//  onAdded(result): called after a successful save; without it the page reloads.
+//  Convert mode is opened by the parent: pass `open`, `onClose` and the `enquiry` row.
+const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp, onClose, buttonLabel = 'ADD' }) => {
   const userDetails = useContext(UserContext);
   const setUserDetails = useContext(UserDispatchContext);
-  const [open, setOpen] = useState(false);
+  const controlled = openProp !== undefined;
+  const [openState, setOpenState] = useState(false);
+  const open = controlled ? !!openProp : openState;
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [toast, setToast] = useState('');
+  const [convertNotes, setConvertNotes] = useState([]);
+  const [useQuoted, setUseQuoted] = useState(false);
+
+  const isConvert = bType === 'cBooking';
+  const quoted = isConvert ? quotedPriceOf(enquiry) : 0;
+
+  // Convert mode: fill the form from the enquiry each time the dialog opens.
+  useEffect(() => {
+    if (!controlled || !openProp || !enquiry) return;
+    const { form, notes } = bookingFromEnquiry(enquiry, fdata, tdata);
+    setUserDetails(form);
+    setConvertNotes(notes);
+    setUseQuoted(false);
+    setErrors({});
+    setSaveError('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openProp, enquiry]);
+
+  // ---- Price: freight lookup and totals, while this dialog is open --------
+  // (Several forms can be mounted on one page; only the open one works on the shared form.)
+  useEffect(() => {
+    if (!open) return undefined;
+    let cancelled = false;
+    const { fromCityId, toCityId } = userDetails;
+    if (fromCityId && toCityId) {
+      userService.getFromAndToCitiesPrice(fromCityId, toCityId)
+        .then((data) => {
+          if (cancelled) return; // a newer city pair was picked meanwhile
+          const freight = toAmount(data);
+          setUserDetails((prev) => ({
+            ...prev,
+            // No listed price: clear the old route's totals so the user enters a fresh total.
+            priceDetails: freight > 0
+              ? { ...prev.priceDetails, frieghtCharges: freight }
+              : { ...prev.priceDetails, frieghtCharges: 0, serviceCharge: 0, taxamt: 0, totalCharges: 0 },
+          }));
+        })
+        .catch((error) => console.error('Failed to fetch price details:', error));
+    }
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, userDetails.fromCityId, userDetails.toCityId]);
+
+  // Service charge, GST and total from freight + booking type. pickupType/deliveryType and the
+  // per-leg charges are sent as before (1 / 0); the door charge is in serviceCharge.
+  useEffect(() => {
+    if (!open) return;
+    if (!(userDetails.fromCityId && userDetails.toCityId)) return;
+    if (toAmount(userDetails.priceDetails?.frieghtCharges) === 0) return; // total is entered by hand
+    const calculated = calculateBookingPrice(userDetails.priceDetails.frieghtCharges, userDetails.serviceType);
+    setUserDetails((prev) => ({
+      ...prev,
+      pickupType: 1,
+      deliveryType: 1,
+      priceDetails: { ...prev.priceDetails, ...calculated, pickupCharge: 0, doordelCharge: 0 },
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, userDetails.serviceType, userDetails.priceDetails?.frieghtCharges,
+    userDetails.fromCityId, userDetails.toCityId]);
 
   const isBooking = bType === 'booking' || bType === 'cBooking';
   const type = bookingTypeInfo(userDetails.serviceType);
@@ -87,16 +199,36 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
     });
     setErrors({});
     setSaveError('');
-    setOpen(true);
+    setOpenState(true);
   };
 
-  const handleClose = () => {
-    if (saving) return;
-    setOpen(false);
+  // Close and clear the shared form (also after a successful save).
+  const closeDialog = () => {
+    if (controlled) { if (onClose) onClose(); } else setOpenState(false);
     setUserDetails(newBookingDefaults());
     setErrors({});
     setSaveError('');
+    setConvertNotes([]);
+    setUseQuoted(false);
   };
+  const handleClose = () => {
+    if (saving) return;
+    closeDialog();
+  };
+
+  // Convert with "use enquiry price": the quoted total is kept and split back into GST and
+  // freight (service charge unchanged), so the saved breakdown still adds up to the total.
+  const quotedBreakdown = () => {
+    const taxamt = round2(quoted - quoted / (1 + GST_RATE));
+    const serviceCharge = toAmount(userDetails.priceDetails?.serviceCharge);
+    return {
+      frieghtCharges: Math.max(0, round2(quoted - taxamt - serviceCharge)),
+      serviceCharge,
+      taxamt,
+      totalCharges: quoted,
+    };
+  };
+  const applyQuoted = isConvert && useQuoted && quoted > 0;
 
   const validate = () => {
     const e = {};
@@ -157,6 +289,9 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
     bikeNumber: trim(userDetails.bikeNumber) || null,
     bikeCC: trim(userDetails.bikeCC) || null,
     bookingDate: dayjs(userDetails.bookingDate).format('YYYY-MM-DD'),
+    ...(applyQuoted && !manualPrice
+      ? { priceDetails: { ...userDetails.priceDetails, ...quotedBreakdown() } }
+      : {}),
   });
 
   const handleSubmit = async () => {
@@ -166,37 +301,38 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
     const payload = buildPayload();
     try {
       setSaving(true);
+      let result;
+      let message;
       if (bType === 'booking') {
         // Add booking from the All Bookings page -> POST /addbooking
-        const created = await userService.addBooking(payload);
-        setOpen(false);
-        setUserDetails(newBookingDefaults());
-        setToast('Booking added successfully');
-        if (onAdded) onAdded(created);
-        else window.location.reload();
-        return;
-      }
-      if (bType === 'cBooking') {
-        await userService.convertBooking(payload);
+        result = await userService.addBooking(payload);
+        message = 'Booking added successfully';
+      } else if (isConvert) {
+        // POST /bookingconvert?enquiryID=… : the enquiry id is required to link the booking.
+        result = await userService.convertBooking(payload, enquiry?.id);
+        const track = result?.trackId ?? result?.booking?.trackId;
+        message = track ? `Booking ${track} created from the enquiry` : 'Booking created from the enquiry';
       } else {
         // POST /v1/admin/addeq: the enquiry price goes in enqPrice, and the signed-in admin
         // is recorded as the creator and last updater.
         const userName = getLoggedInUserName();
-        await userService.addEnquiry({
+        result = await userService.addEnquiry({
           ...payload,
           enqPrice: toAmount(payload.priceDetails?.totalCharges),
           ...(userName ? { createdBy: userName, updatedBy: userName, lastUpdatedBy: userName } : {}),
         });
+        message = 'Enquiry added successfully';
       }
-      setOpen(false);
-      setUserDetails(newBookingDefaults());
-      setToast(isBooking ? 'Booking added successfully' : 'Enquiry added successfully');
-      // These pages have no in-place update yet: reload once the message has been seen.
-      setTimeout(() => window.location.reload(), 1500);
+      closeDialog();
+      setToast(message);
+      if (onAdded) onAdded(result);
+      else setTimeout(() => window.location.reload(), 1500); // no in-place update: reload after the message
     } catch (error) {
       console.error("Failed to add booking", error);
       // Keep the dialog open with everything entered.
-      setSaveError(getFriendlyErrorMessage(error, "Failed to add booking. Please try again."));
+      setSaveError(getFriendlyErrorMessage(error, isConvert
+        ? "Failed to convert the enquiry. Please try again."
+        : "Failed to save. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -226,10 +362,15 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
 
   return (
     <>
-      <Button className='btnRed' onClick={handleOpen}>ADD</Button>
+      {!controlled && <Button className='btnRed' onClick={handleOpen}>{buttonLabel}</Button>}
       <Dialog fullWidth maxWidth="md" open={open} onClose={handleClose}>
-        <DialogTitle>{isBooking ? 'Add Booking' : 'Add Booking Enquiry'}</DialogTitle>
+        <DialogTitle>
+          {isConvert ? 'Convert Enquiry to Booking' : isBooking ? 'Add Booking' : 'Add Booking Enquiry'}
+        </DialogTitle>
         <DialogContent className='mt-2'>
+          {convertNotes.map((n) => (
+            <Alert key={n} severity="warning" sx={{ mb: 1 }}>{n}</Alert>
+          ))}
           <div className="row">
             {/* Route and date */}
             <div className="form-group col-md-4">
@@ -339,22 +480,46 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
                     inputProps={{ min: 0 }} {...err('totalCharges')} />
                 </div>
               </>
-            ) : bothKnownCities ? (
-              <div className="col-md-6">
-                <table className="table table-sm mt-2 mb-0">
-                  <tbody>
-                    <tr><td>Freight</td><td className="text-end">₹{formatAmount(price.frieghtCharges)}</td></tr>
-                    <tr>
-                      <td>Door service {type ? `(${type.label})` : ''}</td>
-                      <td className="text-end">₹{formatAmount(price.serviceCharge)}</td>
-                    </tr>
-                    <tr><td>GST ({GST_RATE * 100}%)</td><td className="text-end">₹{formatAmount(price.taxamt)}</td></tr>
-                    <tr><td><b>Total</b></td><td className="text-end"><b>₹{formatAmount(price.totalCharges)}</b></td></tr>
-                  </tbody>
-                </table>
-              </div>
-            ) : (
+            ) : bothKnownCities ? (() => {
+              const shown = applyQuoted ? quotedBreakdown() : price;
+              return (
+                <div className="col-md-6">
+                  <table className="table table-sm mt-2 mb-0">
+                    <tbody>
+                      <tr><td>Freight</td><td className="text-right">₹{formatAmount(shown.frieghtCharges)}</td></tr>
+                      <tr>
+                        <td>Door service {type ? `(${type.label})` : ''}</td>
+                        <td className="text-right">₹{formatAmount(shown.serviceCharge)}</td>
+                      </tr>
+                      <tr><td>GST ({GST_RATE * 100}%)</td><td className="text-right">₹{formatAmount(shown.taxamt)}</td></tr>
+                      <tr>
+                        <td><b>Total{applyQuoted ? ' (enquiry price)' : ''}</b></td>
+                        <td className="text-right"><b>₹{formatAmount(shown.totalCharges)}</b></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })() : (
               <div className="col-12 text-muted mt-1">Select both cities to see the price.</div>
+            )}
+            {/* Convert: the price quoted in the enquiry, and the option to keep it */}
+            {isConvert && (
+              <div className="col-md-6 mt-2">
+                <div>Enquiry price: <b>{quoted > 0 ? `₹${formatAmount(quoted)}` : 'not set'}</b></div>
+                {quoted > 0 && bothKnownCities && !manualPrice && (
+                  <>
+                    <FormControlLabel
+                      control={<Switch checked={useQuoted} onChange={(e) => setUseQuoted(e.target.checked)} />}
+                      label="Use the enquiry price as the booking total" />
+                    {!useQuoted && Math.round(quoted * 100) !== Math.round(toAmount(price.totalCharges) * 100) && (
+                      <div className="text-muted" style={{ fontSize: 13 }}>
+                        Differs from the calculated price (₹{formatAmount(price.totalCharges)}).
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             )}
           </div>
 
@@ -366,7 +531,7 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded }) => {
         <DialogActions>
           <Button onClick={handleSubmit} className="btnRed" disabled={saving}
             startIcon={saving ? <CircularProgress size={14} color="inherit" /> : null}>
-            {saving ? 'Saving...' : 'Submit'}
+            {saving ? 'Saving...' : isConvert ? 'Convert to Booking' : 'Submit'}
           </Button>
           <Button onClick={handleClose} className="btnRed-outlined" disabled={saving}>Close</Button>
         </DialogActions>
