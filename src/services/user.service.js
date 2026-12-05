@@ -54,8 +54,14 @@ class UserService {
   getAllBookings(page = 0, size = 50, direction = "FROM"){
     return get('getAllBooking', { page, size, direction });
   }
-  getPartialBookings(page = 0, size = 50){
-    return get('getEnq', { page, size });
+  // view: 'open' (default) asks the server to leave out converted enquiries (status CV);
+  // 'converted' asks for only those. A server without these options ignores them and the page
+  // filters on screen, so either way the right rows are shown.
+  getPartialBookings(page = 0, size = 50, view = 'open'){
+    const params = { page, size };
+    if (view === 'converted') params.onlyConverted = true;
+    else params.excludeConverted = true;
+    return get('getEnq', params);
   }
 
   getAllPrices(){
@@ -77,6 +83,23 @@ class UserService {
     return post('approvebooking', null, params);
   }
 
+  // ---- Payment ----------------------------------------------------------------
+  // PUT payment/{bookingId}?paymentStatus=PD&paymentMode=ON|CA  (mark paid)
+  // PUT payment/{bookingId}?paymentStatus=UN                    (mark unpaid; mode is cleared)
+  // Admin / Operator / Booking Agent only. Resolves to the updated booking.
+  updatePayment(bookingId, paymentStatus, paymentMode){
+    const params = { paymentStatus };
+    if (paymentStatus === 'PD' && paymentMode) {
+      params.paymentMode = paymentMode;
+    }
+    return put(`payment/${encodeURIComponent(bookingId)}`, null, params);
+  }
+
+  // GET payment/codes -> { paymentModes: [{code, label}], paymentStatuses: [{code, label}] }
+  getPaymentCodes(){
+    return get('payment/codes');
+  }
+
   approveEnqiry(enqId, enqStatus){
     return post('apporvenquiry', null, { approveStatus: enqStatus, enquiryID: enqId });
   }
@@ -86,12 +109,23 @@ class UserService {
     return axios.get(API_CUS_URL + 'home').then((r) => r.data);
   }
 
-  getPricesByFromCity(fromCityId) {
-    return get('fromcityprice', { fromcityid: fromCityId });
+  // status: '1' (active) | '0' (inactive) | undefined (all). Sent for servers that filter; the
+  // Price page also filters on screen, so it works either way.
+  getPricesByFromCity(fromCityId, status) {
+    const params = { fromcityid: fromCityId };
+    if (status !== undefined) params.status = status;
+    return get('fromcityprice', params);
   }
 
+  // PUT updatepice  body: { priceId, priceValue, status: '1' | '0' }
   updatePrice(priceData) {
     return put('updatepice', priceData);
+  }
+
+  // POST addprice  body: { fromCityId, toCityId, priceValue, status: '1' | '0' }
+  // (endpoint name to be confirmed with the backend; the Price page explains a 404 clearly).
+  addPrice(priceData) {
+    return post('addprice', priceData);
   }
 
   // Public customer endpoint. Resolves to undefined when the lookup fails (callers treat that as
@@ -174,6 +208,19 @@ class UserService {
 
   updateUserStatus(userId, status){
     return put('updateUserStatus', null, { userID: userId, status });
+  }
+
+  // ---- Passwords (see docs/user-password-api.md) --------------------------------
+  // Passwords always go in the request body, never in the URL (URLs end up in server logs).
+
+  // Admin sets a new password for another user.  PUT updateUserPassword  { userId, newPassword }
+  resetUserPassword(userId, newPassword){
+    return put('updateUserPassword', { userId, newPassword });
+  }
+
+  // The signed-in user changes their own password.  PUT changePassword  { currentPassword, newPassword }
+  changeOwnPassword(currentPassword, newPassword){
+    return put('changePassword', { currentPassword, newPassword });
   }
 }
 

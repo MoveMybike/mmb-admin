@@ -3,7 +3,7 @@ import DataTable from 'react-data-table-component';
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 
-import { Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, IconButton, Tooltip, Menu, ListItemIcon, ListItemText, Checkbox, Divider, TextField, Box, Stack, Typography, FormControl, InputLabel, Alert, Snackbar, CircularProgress, Chip, InputAdornment } from "@mui/material";
+import { Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, IconButton, Tooltip, Menu, ListItemIcon, ListItemText, Checkbox, Divider, TextField, Box, Stack, Typography, FormControl, InputLabel, Alert, Snackbar, CircularProgress, Chip, InputAdornment, FormLabel, RadioGroup, Radio, FormControlLabel } from "@mui/material";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
@@ -20,9 +20,9 @@ import ContactLinks from './ContactLinks';
 import { downloadCsv } from '../utils/csv';
 import AddEnquirypopup from './AddEnquirypopup';
 import EditBooking from './EditBooking';
-import { toAmount } from '../utils/bookingPrice';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
+import { PAYMENT_STATUS, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
 
 // Once a booking reaches Booking Confirmed, the side outcomes (Postponed, No Response,
 // On Hold, Cancelled) are hidden from everyone except Admins.
@@ -84,6 +84,14 @@ const allowedNextStatuses = (row) => {
 // Statuses that must say why.
 const REASON_REQUIRED = [STATUS.CN, STATUS.OH, STATUS.NR];
 
+// Payment updates (PUT /admin/payment/{id}) are allowed for Admin, Operator, Booking Agent and
+// City Manager (a City Manager records payments for the bookings of their own city: the list only
+// shows those). The backend must allow ROLE_CITY_MANAGER on this endpoint too (and keep it to
+// their own city), or it answers 403 and the dialog shows that error.
+const PAYMENT_UPDATE_ROLES = ['ROLE_ADMIN', 'ROLE_OPERATOR', 'ROLE_BOOKING_AGENT', 'ROLE_CITY_MANAGER'];
+const canUpdatePaymentUser = () =>
+  readStoredRoles().some((r) => PAYMENT_UPDATE_ROLES.includes(r));
+
 const trimStr = (v) => (v === undefined || v === null ? '' : String(v).trim());
 const rupees = (v) => {
   if (v === undefined || v === null || v === '') return '';
@@ -131,15 +139,6 @@ const matchesSearch = (row, text) => {
   return qDigits.length > 0 && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
 };
 
-// Price lines for the expanded row; only non-zero charges are listed.
-const PRICE_LINES = [
-  ['frieghtCharges', 'Freight'],
-  ['serviceCharge', 'Door service'],
-  ['pickupCharge', 'Pickup Charge'],
-  ['deliveryCharge', 'Delivery Charge'],
-  ['doordelCharge', 'Door Delivery Charge'],
-  ['damageCharge', 'Damage Charge'],
-];
 
 const OrderView = ({
   bookdata,
@@ -160,6 +159,12 @@ const OrderView = ({
   const [selectedStatus, setSelectedStatus] = useState("");
   const [postponedDate, setPostponedDate] = useState("");
   const [approveComments, setApproveComments] = useState("");
+  // Payment dialog (separate from the status dialog: it has its own endpoint and roles).
+  const [paymentRow, setPaymentRow] = useState(null);
+  const [paymentStatus, setPaymentStatus] = useState(PAYMENT_STATUS.UNPAID); // 'UN' | 'PD'
+  const [paymentMode, setPaymentMode] = useState("");                         // 'ON' | 'CA' when paid
+  const [paymentSaving, setPaymentSaving] = useState(false);
+  const [paymentError, setPaymentError] = useState("");
   const [approveSaving, setApproveSaving] = useState(false);
   const [approveError, setApproveError] = useState("");
   const [toast, setToast] = useState("");
@@ -206,6 +211,53 @@ const OrderView = ({
     setSelectedRow(row);
     setApproveError("");
     setDialogOpen(true); // Open the dialog
+  };
+
+  // ---- Payment dialog ----------------------------------------------------------
+  const openPaymentDialog = (row) => {
+    const st = normPaymentStatus(row.paymentStatus);
+    setPaymentRow(row);
+    setPaymentStatus(st);
+    setPaymentMode(st === PAYMENT_STATUS.PAID ? normPaymentMode(row.paymentMode) : "");
+    setPaymentError("");
+  };
+
+  const closePaymentDialog = () => {
+    if (paymentSaving) return;
+    setPaymentRow(null);
+    setPaymentError("");
+  };
+
+  const paymentModeMissing = paymentStatus === PAYMENT_STATUS.PAID && !paymentMode;
+  const paymentUnchanged = !!paymentRow
+    && paymentStatus === normPaymentStatus(paymentRow.paymentStatus)
+    && (paymentStatus !== PAYMENT_STATUS.PAID || paymentMode === normPaymentMode(paymentRow.paymentMode));
+
+  const handlePaymentSubmit = async () => {
+    if (paymentSaving || !paymentRow || paymentModeMissing) return;
+    const row = paymentRow;
+    setPaymentError("");
+    setPaymentSaving(true);
+    try {
+      const result = await userService.updatePayment(
+        row.id, paymentStatus, paymentStatus === PAYMENT_STATUS.PAID ? paymentMode : undefined);
+      const patch = {
+        paymentStatus: result?.paymentStatus ?? paymentStatus,
+        paymentMode: result
+          ? (result.paymentMode ?? null)
+          : (paymentStatus === PAYMENT_STATUS.PAID ? paymentMode : null),
+      };
+      if (result?.lastUpdatedBy) patch.lastUpdatedBy = result.lastUpdatedBy;
+      if (result?.lastUpdateDate) patch.lastUpdateDate = result.lastUpdateDate;
+      onUpdateRow(row.id, patch);
+      setToast(`${row.trackId ?? 'Booking'} marked ${paymentText(patch)}`);
+      setPaymentSaving(false);
+      setPaymentRow(null);
+    } catch (error) {
+      console.error("Payment update failed:", error);
+      setPaymentError(getFriendlyErrorMessage(error, "Failed to update the payment. Please try again."));
+      setPaymentSaving(false);
+    }
   };
 
   const handleCloseDialog = () => {
@@ -266,6 +318,8 @@ const OrderView = ({
     }
   };
 
+  const canUpdatePayment = canUpdatePaymentUser();
+
   const handleStatusChange = (event) => {
     setSelectedStatus(event.target.value);
     setApproveError("");
@@ -288,28 +342,37 @@ const OrderView = ({
               </span>
             </Tooltip>
             <EditBooking row={row} onUpdated={onUpdateRow} fromCities={formCityData} toCities={toCityData} />
+            {canUpdatePayment && (
+              <Tooltip title={isPaid(row) ? `${paymentText(row)}: update payment` : 'Unpaid: record payment'}>
+                <Button onClick={() => openPaymentDialog(row)} size="small" variant="contained"
+                  color={isPaid(row) ? 'success' : 'error'}
+                  sx={{ fontSize: '10px', minWidth: 0, px: 1, boxShadow: 'none' }}>
+                  Payment
+                </Button>
+              </Tooltip>
+            )}
           </div>
         );
       },
       ignoreRowClick: true,
       allowOverflow: true,
       button: true,
-      minWidth: '180px',
-    },
-    {
-      name: 'Track ID',
-      cell: row => (row.trackId ? (
-        <span style={{ display: 'inline-flex', alignItems: 'center', fontWeight: 600 }}>
-          {row.trackId}<CopyButton value={row.trackId} />
-        </span>
-      ) : ''),
-      minWidth: '150px',
+      minWidth: canUpdatePayment ? '250px' : '180px',
     },
     {
       name: 'Name',
       selector: row => row.senderName,
       grow: 2,
       minWidth: '160px',
+    },
+    {
+      name: 'Booking Date',
+      cell: row => (bookingDatePassed(row) ? (
+        <span style={{ color: '#dc3545', fontWeight: 600 }} title="Booking date passed before pickup">
+          {formatDate(row.bookingDate)} (passed)
+        </span>
+      ) : formatDate(row.bookingDate)),
+      minWidth: '150px',
     },
     {
       name: "Booking Status",
@@ -345,19 +408,19 @@ const OrderView = ({
       minWidth: '140px',
     },
     {
-      name: 'Booking Date',
-      cell: row => (bookingDatePassed(row) ? (
-        <span style={{ color: '#dc3545', fontWeight: 600 }} title="Booking date passed before pickup">
-          {formatDate(row.bookingDate)} (passed)
-        </span>
-      ) : formatDate(row.bookingDate)),
-      minWidth: '150px',
-    },
-    {
       name: 'Total',
       cell: row => rupees(row.priceDetails?.totalCharges ?? row.totalCharges),
       right: true,
       minWidth: '120px',
+    },
+    {
+      name: 'Payment',
+      cell: row => (
+        <Chip size="small" label={paymentText(row)}
+          color={isPaid(row) ? 'success' : 'default'}
+          variant={isPaid(row) ? 'filled' : 'outlined'} />
+      ),
+      minWidth: '130px',
     },
     {
       name: 'Created Date',
@@ -611,19 +674,10 @@ const OrderView = ({
         <DetailRow label="Email">
           <b>{data.senderEmail ? <a href={`mailto:${data.senderEmail}`}>{data.senderEmail}</a> : '-'}</b>
         </DetailRow>
-        {/* Price breakdown: non-zero charges, discount, GST and total */}
-        {PRICE_LINES
-          .filter(([k]) => toAmount(data.priceDetails?.[k]) > 0)
-          .map(([k, label]) => (
-            <DetailRow key={k} label={label}><b>{rupees(data.priceDetails[k])}</b></DetailRow>
-          ))}
-        {toAmount(data.priceDetails?.discountAmount) > 0 && (
-          <DetailRow label="Store Discount"><b>− {rupees(data.priceDetails.discountAmount)}</b></DetailRow>
-        )}
-        {toAmount(data.priceDetails?.taxamt) > 0 && (
-          <DetailRow label="GST"><b>{rupees(data.priceDetails.taxamt)}</b></DetailRow>
-        )}
         <DetailRow label="Total Amt"><b>{rupees(data.priceDetails?.totalCharges ?? data.totalCharges) || '-'}</b></DetailRow>
+        <DetailRow label="Payment">
+          <b style={{ color: isPaid(data) ? '#198754' : undefined }}>{paymentText(data)}</b>
+        </DetailRow>
       </DetailPanel>
     )
   };
@@ -659,6 +713,8 @@ const OrderView = ({
     { header: 'Assure Scheme', value: (r) => (r.assureScheme === 'Y' ? 'Yes' : 'No') },
     { header: 'GST', value: (r) => r.priceDetails?.taxamt },
     { header: 'Total', value: (r) => r.priceDetails?.totalCharges ?? r.totalCharges },
+    { header: 'Payment Status', value: (r) => (isPaid(r) ? 'Paid' : 'Unpaid') },
+    { header: 'Payment Mode', value: (r) => (isPaid(r) ? paymentModeLabel(r.paymentMode) : '') },
     { header: 'Created Date', value: (r) => formatDate(r.createDate) },
     { header: 'Created By', value: (r) => r.createdBy },
     { header: 'Last Updated Date', value: (r) => formatDate(r.lastUpdateDate) },
@@ -887,6 +943,59 @@ const OrderView = ({
             }
           >
             {approveSaving ? 'Saving...' : 'Update Status'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Dialog for Payment */}
+      <Dialog open={!!paymentRow} onClose={closePaymentDialog} fullWidth maxWidth="xs">
+        <DialogTitle sx={{ pb: 0.5 }}>Record Payment</DialogTitle>
+        <DialogContent sx={{ pt: 2 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            {paymentRow?.trackId ? <><strong>{paymentRow.trackId}</strong> · </> : null}
+            {paymentRow?.senderName ? <>{paymentRow.senderName} · </> : null}
+            Total: <strong>{rupees(paymentRow?.priceDetails?.totalCharges ?? paymentRow?.totalCharges) || '-'}</strong>
+          </Typography>
+          <Stack spacing={2}>
+            <FormControl>
+              <FormLabel id="payment-status-label" sx={{ fontSize: 13 }}>Payment received</FormLabel>
+              <RadioGroup row aria-labelledby="payment-status-label" value={paymentStatus}
+                onChange={(e) => {
+                  setPaymentStatus(e.target.value);
+                  if (e.target.value !== PAYMENT_STATUS.PAID) setPaymentMode("");
+                  setPaymentError("");
+                }}>
+                <FormControlLabel value={PAYMENT_STATUS.PAID} control={<Radio size="small" />} label="Paid" />
+                <FormControlLabel value={PAYMENT_STATUS.UNPAID} control={<Radio size="small" />} label="Unpaid" />
+              </RadioGroup>
+            </FormControl>
+            {paymentStatus === PAYMENT_STATUS.PAID && (
+              <FormControl error={paymentModeMissing}>
+                <FormLabel id="payment-mode-label" sx={{ fontSize: 13 }}>Payment mode</FormLabel>
+                <RadioGroup row aria-labelledby="payment-mode-label" value={paymentMode}
+                  onChange={(e) => { setPaymentMode(e.target.value); setPaymentError(""); }}>
+                  {PAYMENT_MODES.map((m) => (
+                    <FormControlLabel key={m.code} value={m.code} control={<Radio size="small" />} label={m.label} />
+                  ))}
+                </RadioGroup>
+                {paymentModeMissing && (
+                  <Typography variant="caption" color="error">Select Online or Cash</Typography>
+                )}
+              </FormControl>
+            )}
+            {paymentError && <Alert severity="error">{paymentError}</Alert>}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={closePaymentDialog} disabled={paymentSaving}>Cancel</Button>
+          <Button
+            onClick={handlePaymentSubmit}
+            variant="contained"
+            color="primary"
+            startIcon={paymentSaving ? <CircularProgress size={14} color="inherit" /> : null}
+            disabled={paymentSaving || paymentModeMissing || paymentUnchanged}
+          >
+            {paymentSaving ? 'Saving...' : 'Save Payment'}
           </Button>
         </DialogActions>
       </Dialog>

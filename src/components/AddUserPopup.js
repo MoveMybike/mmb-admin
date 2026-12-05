@@ -5,6 +5,7 @@ import {
 } from "@mui/material";
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
+import { passwordProblem } from "./ChangePasswordDialog";
 import "../App.css";
 
 // Roles an admin can assign. `key` is the exact authority string sent to and
@@ -89,8 +90,9 @@ const AddUserPopup = ({ user, label, onSaved }) => {
       next.email = "Valid email is required";
     if (!mobileReg.test(String(form.mobilenum)))
       next.mobilenum = "Enter a 10-digit mobile number";
-    if (!isEdit && form.password.length < 6)
-      next.password = "Password must be at least 6 characters";
+    // Same rule as Change / Reset Password.
+    if (!isEdit && passwordProblem(form.password))
+      next.password = passwordProblem(form.password);
     if (roles.length === 0) next.roles = "Select at least one role";
     if (!form.fromCityId) next.fromCityId = "Select the user's city";
     setErrors(next);
@@ -203,7 +205,8 @@ const AddUserPopup = ({ user, label, onSaved }) => {
                 <TextField
                   fullWidth variant="standard" type="password" label="Password" margin="normal" autoComplete="new-password"
                   value={form.password} onChange={setField("password")}
-                  error={!!errors.password} helperText={errors.password || " "}
+                  error={!!errors.password}
+                  helperText={errors.password || "8+ characters, letters and at least one number"}
                 />
               </div>
             )}

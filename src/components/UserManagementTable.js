@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import DataTable from "react-data-table-component";
-import { Button, Chip, Stack, TextField, MenuItem } from "@mui/material";
+import { Alert, Button, Chip, Snackbar, Stack, TextField, MenuItem } from "@mui/material";
+import ChangePasswordDialog from "./ChangePasswordDialog";
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import SideNavComponent from "./SideNavComponent";
@@ -39,6 +40,7 @@ function UserManagementTable() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState(null);
+  const [toast, setToast] = useState("");
 
   const loadUsers = useCallback((pageNo, size, status) => {
     setLoading(true);
@@ -156,6 +158,12 @@ function UserManagementTable() {
       cell: (row) => (
         <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
           <AddUserPopup user={row} label="Edit" onSaved={handleSaved} />
+          <ChangePasswordDialog mode="reset" user={row} onDone={setToast}
+            renderTrigger={(open) => (
+              <Button size="small" className="btnRed-outlined" onClick={open} sx={{ fontSize: "11px" }}>
+                Reset Password
+              </Button>
+            )} />
           <Button
             size="small"
             className="btnRed-outlined"
@@ -170,7 +178,7 @@ function UserManagementTable() {
       ignoreRowClick: true,
       allowOverflow: true,
       button: true,
-      minWidth: "220px",
+      minWidth: "330px",
     },
   ];
 
@@ -225,6 +233,11 @@ function UserManagementTable() {
           pointerOnHover
         />
       </div>
+
+      <Snackbar open={!!toast} autoHideDuration={5000} onClose={() => setToast("")}
+        anchorOrigin={{ vertical: "bottom", horizontal: "center" }}>
+        <Alert severity="success" onClose={() => setToast("")} sx={{ width: "100%" }}>{toast}</Alert>
+      </Snackbar>
     </div>
   );
 }

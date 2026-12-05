@@ -46,6 +46,9 @@ const formatDate = (v) => {
 };
 
 const isConverted = (row) => row?.enquiryStatus === ENQUIRY_CONVERTED;
+// Track ID of the booking an enquiry became: from the convert reply (this session) or the
+// fields the enquiry list may carry.
+const bookingTrackOf = (row) => row?.convertedTrackId || row?.bookingTrackId || row?.trackId || '';
 const isClosed = (row) => isConverted(row) || row?.enquiryStatus === CANCELLED;
 
 // Booking date already gone while the enquiry is still being worked on.
@@ -94,6 +97,7 @@ const PartialOrderView = ({
   onChangePage,
   onChangeRowsPerPage,
   initialFilter = FILTER_ALL,
+  convertedView = false, // the "Converted to booking" tab: read-only, no Add or status chips
 }) => {
   const [formCityData, setFdata] = useState([]);
   const [toCityData, setTdata] = useState([]);
@@ -216,8 +220,8 @@ const PartialOrderView = ({
         return (
           <div>
             <span style={{ color: status.color, fontWeight: "bold" }}>{status.label}</span>
-            {isConverted(row) && row.convertedTrackId && (
-              <div style={{ fontSize: 11 }}>Booking {row.convertedTrackId}</div>
+            {isConverted(row) && bookingTrackOf(row) && (
+              <div style={{ fontSize: 11 }}>Booking {bookingTrackOf(row)}</div>
             )}
             {needsFollowUp(row) && (
               <div style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>
@@ -299,8 +303,8 @@ const PartialOrderView = ({
     return (
       <DetailPanel>
         <DetailRow label="Status"><b>{status?.label ?? 'Unknown'}</b></DetailRow>
-        {isConverted(data) && data.convertedTrackId && (
-          <DetailRow label="Booking"><b>{data.convertedTrackId}</b></DetailRow>
+        {isConverted(data) && bookingTrackOf(data) && (
+          <DetailRow label="Booking"><b>{bookingTrackOf(data)}</b></DetailRow>
         )}
         <DetailRow label="From City"><b>{data.fromCity}</b></DetailRow>
         <DetailRow label="To City"><b>{data.toCity}</b></DetailRow>
@@ -346,7 +350,7 @@ const PartialOrderView = ({
   return (
     <>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: 4 }}>
-        {filterChips.map((c) => {
+        {!convertedView && filterChips.map((c) => {
           const selected = statusFilter === c.key;
           return (
             <Chip key={c.key} size="small" clickable
@@ -378,7 +382,9 @@ const PartialOrderView = ({
           : 'Filters and search apply to the enquiries on this page only.'}
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
-        <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" onAdded={onEnquiryAdded} />
+        {!convertedView && (
+          <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="pBooking" onAdded={onEnquiryAdded} />
+        )}
         <Tooltip title="Show / hide columns">
           <IconButton onClick={openColMenu} size="small">
             <SettingsIcon fontSize="small" />
@@ -401,12 +407,14 @@ const PartialOrderView = ({
       </div>
       <div className="table-scroll">
         <DataTable
-          title="Booking Enquiry"
+          title={convertedView ? "Enquiries converted to bookings" : "Booking Enquiry"}
           columns={visibleColumns}
           data={filteredRows}
           noDataComponent={filtering
             ? <div className="p-3">No enquiries on this page match the filter or search.</div>
-            : <div className="p-3">There are no enquiries to display.</div>}
+            : <div className="p-3">{convertedView
+              ? 'No converted enquiries to display.'
+              : 'There are no enquiries to display.'}</div>}
           expandableRows expandableRowsComponent={ExpandedComponent}
           conditionalRowStyles={conditionalRowStyles}
           pagination

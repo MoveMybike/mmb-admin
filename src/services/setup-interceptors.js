@@ -35,10 +35,11 @@ const setupInterceptors = () => {
     (error) => {
       const status = error.response?.status;
 
-      // Session expired or token rejected -> force logout. Not for the login request itself:
-      // there a 401 just means a wrong username or password.
-      const isLoginRequest = String(error.config?.url || "").endsWith("/api/auth/signin");
-      if (status === 401 && !isLoginRequest) {
+      // Session expired or token rejected -> force logout. Not for the login request or the
+      // change-password request: there a 401 just means a wrong (current) password.
+      const url = String(error.config?.url || "");
+      const isPasswordCheck = url.endsWith("/api/auth/signin") || url.endsWith("/changePassword");
+      if (status === 401 && !isPasswordCheck) {
         EventBus.dispatch("logout", { reason: "expired" });
       }
 
