@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Button, TextField,
-  Select, MenuItem, FormControl, InputLabel, FormControlLabel, Switch,
+  Select, MenuItem, FormControl, InputLabel, FormControlLabel, Switch, Checkbox,
   Tabs, Tab, Box, Badge, Alert, Snackbar, Autocomplete, InputAdornment, Chip,
 } from "@mui/material";
 import userService from "../services/user.service";
@@ -226,6 +226,7 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
   const [routeNotice, setRouteNotice] = useState('');
   const [confirmClose, setConfirmClose] = useState(false);
   const [toast, setToast] = useState('');
+  const [sendEmail, setSendEmail] = useState(false);
   const lookupId = useRef(0);
   const freightAutoFilled = useRef(false);
 
@@ -248,6 +249,12 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
 
   const summary = buildPayload(form, row, { contactCustomer, contactCustomerDelivery });
   const hasChanges = summary.changes.length > 0;
+  // The customer email is only for price or booking date changes (a route or service type change
+  // changes the price too). The server sends it only if the total or the date really changed.
+  const emailWorthy = summary.priceChanged || summary.routeChanged || summary.pickupChanged
+    || summary.deliveryChanged || summary.payload.bookingDate !== null;
+  const customerEmail = norm(form.senderEmail);
+  const canSendEmail = emailWorthy && !!customerEmail;
 
   const setField = (name, value) =>
     setForm((f) => ({ ...f, [name]: value }));
@@ -304,6 +311,7 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
     freightAutoFilled.current = false;
     setTab(0);
     setPriceEditable(false);
+    setSendEmail(false);
     setContactCustomer(initialContactCustomer(row));
     setContactCustomerDelivery(initialContactCustomerDelivery(row));
     setOpen(true);
@@ -435,15 +443,23 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
         ALL_PRICE_FIELDS.map(([k]) => [k, priceNumber(form, k)]));
     }
 
+    const emailRequested = sendEmail && canSendEmail;
     try {
       setSaving(true);
-      const updated = await userService.updateBooking(payload);
+      const updated = await userService.updateBooking(
+        emailRequested ? { ...payload, sendEmail: true } : payload);
       const changedFields = updated?.changedFields ?? [];
       const rowKey = row.id ?? row.bookingId;
       if (onUpdated) onUpdated(rowKey, buildRowPatch(payload, updated));
+      let emailNote = '';
+      if (emailRequested) {
+        if (updated?.emailQueued === true) emailNote = ` Email sent to ${customerEmail}.`;
+        else if (updated?.emailQueued === false) emailNote = ' No email sent: the total price and booking date did not change.';
+        // undefined: a server without the email option; say nothing rather than guess.
+      }
       setToast(changedFields.length
-        ? `Booking ${row.trackId ?? ''} updated: ${changedFields.join(', ')}`
-        : 'No changes were made');
+        ? `Booking ${row.trackId ?? ''} updated: ${changedFields.join(', ')}.${emailNote}`
+        : `No changes were made.${emailNote}`);
       closeNow();
     } catch (err) {
       logError('Failed to update booking', err);
@@ -714,6 +730,19 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
                 label={summary.needsReason ? 'Reason for change (required)' : 'Reason for change (optional)'}
                 value={form.reason ?? ''} onChange={(e) => setField('reason', e.target.value)}
                 {...fieldError('reason')} />
+            </div>
+            <div className="col-12">
+              <FormControlLabel
+                control={<Checkbox checked={sendEmail && canSendEmail} disabled={!canSendEmail || saving}
+                  onChange={(e) => setSendEmail(e.target.checked)} />}
+                label="Send email notification to the customer" />
+              <div className="text-muted" style={{ fontSize: 12, marginTop: -4 }}>
+                {!emailWorthy
+                  ? 'Available when the price or the booking date changes.'
+                  : !customerEmail
+                    ? 'This booking has no email address.'
+                    : `The customer (${customerEmail}) is emailed the old and new price and/or booking date.`}
+              </div>
             </div>
           </div>
 
