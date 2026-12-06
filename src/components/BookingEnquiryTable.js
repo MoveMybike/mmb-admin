@@ -6,6 +6,8 @@ import SideNavComponent from "./SideNavComponent";
 import { useSearchParams } from "react-router-dom";
 import PartialOrderView, { FILTER_FOLLOW_UP } from "./PartialOrderView";
 import { ENQUIRY_CONVERTED } from "../constants/bookingStatus";
+import { logError } from "../utils/logError";
+import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
 
 // Two views of the enquiries:
 //  - "open": still being worked on (converted ones are bookings now and are left out);
@@ -30,11 +32,21 @@ function BookingEnquiryTable() {
   const view = searchParams.get('view') === VIEW_CONVERTED ? VIEW_CONVERTED : VIEW_OPEN;
   const initialFilter = view === VIEW_OPEN && searchParams.get('filter') === 'followup' ? FILTER_FOLLOW_UP : undefined;
 
-  const fetchEnquiries = React.useCallback((pageNo, size, which) => {
+  // Date filter (done on the server). dateKey only changes when the request would change.
+  const [dateFilter, setDateFilter] = React.useState(EMPTY_DATE_FILTER);
+  const dateKey = JSON.stringify(dateFilterParams(dateFilter));
+  const dateParams = React.useMemo(() => JSON.parse(dateKey), [dateKey]);
+  const handleDateFilterChange = (next) => {
+    setDateFilter(next);
+    setPage(1);
+    setResetPager((r) => !r);
+  };
+
+  const fetchEnquiries = React.useCallback((pageNo, size, which, dates) => {
     setLoading(true);
     setLoadError('');
     // backend pages are 0-based
-    userService.getPartialBookings(pageNo - 1, size, which)
+    userService.getPartialBookings(pageNo - 1, size, which, dates)
       .then((result) => {
         // The server is asked for the right set; anything else it still sends is dropped here.
         const rows = (result?.content || []).filter((r) =>
@@ -43,7 +55,7 @@ function BookingEnquiryTable() {
         setTotalRows(result?.totalCount || 0);
       })
       .catch((error) => {
-        console.error('Failed to load enquiries', error);
+        logError('Failed to load enquiries', error);
         setBookdata((rows) => rows ?? []);
         setLoadError(getFriendlyErrorMessage(error, 'Unable to load enquiries.'));
       })
@@ -51,8 +63,8 @@ function BookingEnquiryTable() {
   }, []);
 
   React.useEffect(() => {
-    fetchEnquiries(page, perPage, view);
-  }, [user?.jwt, page, perPage, view, fetchEnquiries]);
+    fetchEnquiries(page, perPage, view, dateParams);
+  }, [user?.jwt, page, perPage, view, dateParams, fetchEnquiries]);
 
   const handleViewChange = (_e, next) => {
     if (next === view) return;
@@ -91,7 +103,7 @@ function BookingEnquiryTable() {
     }
     setResetPager((r) => !r);
     if (page !== 1) setPage(1); // the page change triggers the reload
-    else fetchEnquiries(1, perPage, view);
+    else fetchEnquiries(1, perPage, view, dateParams);
   };
 
   const renderContent = () => {
@@ -99,7 +111,7 @@ function BookingEnquiryTable() {
       return (
         <div className="alert alert-danger d-flex justify-content-between align-items-center" role="alert">
           <span>{loadError}</span>
-          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchEnquiries(page, perPage, view)}>
+          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchEnquiries(page, perPage, view, dateParams)}>
             Retry
           </button>
         </div>
@@ -138,6 +150,7 @@ function BookingEnquiryTable() {
           <Tab value={VIEW_OPEN} label="Open enquiries" />
           <Tab value={VIEW_CONVERTED} label="Converted to booking" />
         </Tabs>
+        <DateRangeFilter value={dateFilter} onChange={handleDateFilterChange} />
         {renderContent()}
       </div>
     </div>

@@ -7,6 +7,7 @@ import {
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { BOOKING_TYPES, calculateBookingPrice, GST_RATE } from "../utils/bookingPrice";
+import { logError } from "../utils/logError";
 import "../App.css";
 
 // Backend stores the active flag as a char: '1' = active, '0' = inactive.
@@ -167,7 +168,7 @@ const EditPrice = ({
       }
       setOpen(false);
     } catch (err) {
-      console.error('Failed to save price', err);
+      logError('Failed to save price', err);
       // Keep the dialog open with what was entered.
       setError(saveErrorMessage(err, isAdd));
     } finally {

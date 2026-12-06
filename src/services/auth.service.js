@@ -2,7 +2,7 @@ import axios from "axios";
 import EventBus from "../common/EventBus";
 import { isTokenValid } from "../common/jwt";
 
-const API_URL = process.env.REACT_APP_BACKEND_URL+'/api/auth/';
+const API_URL = import.meta.env.REACT_APP_BACKEND_URL + '/api/auth/';
 export const SIGNIN_URL = API_URL + "signin";
 
 // Copies of server data that older code saved in the browser. They hold customer names, phone

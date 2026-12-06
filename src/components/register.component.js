@@ -1,284 +1,123 @@
-import React, { Component } from "react";
-import Form from "react-validation/build/form";
-import Input from "react-validation/build/input";
-import CheckButton from "react-validation/build/button";
-import { isEmail } from "validator";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
+import AuthService from "../services/auth.service";
+import { getFriendlyErrorMessage } from "../services/setup-interceptors";
+import { passwordProblem } from "./ChangePasswordDialog";
+import { logError } from "../utils/logError";
 import logo from "../logo.png";
 
-import AuthService from "../services/auth.service";
+// Same rules as the rest of the app (no extra validation libraries).
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MOBILE_RE = /^[6-9]\d{9}$/;
+const USERNAME_RE = /^[A-Za-z0-9._-]{3,20}$/;
 
-const required = value => {
-  if (!value) {
-    return (
-      <div className="alert alert-danger" role="alert">
-        This field is required!
-      </div>
-    );
-  }
+const EMPTY = { username: "", firstname: "", lastname: "", mobilenum: "", email: "", password: "" };
+
+const validate = (f) => {
+  const e = {};
+  if (!USERNAME_RE.test(f.username.trim())) e.username = "3 to 20 letters, numbers, dot, dash or underscore";
+  if (!f.firstname.trim()) e.firstname = "Enter your first name";
+  if (!f.lastname.trim()) e.lastname = "Enter your last name";
+  if (!MOBILE_RE.test(f.mobilenum)) e.mobilenum = "Enter a 10-digit mobile number starting with 6–9";
+  if (!EMAIL_RE.test(f.email.trim())) e.email = "Enter a valid email address";
+  const pw = passwordProblem(f.password);
+  if (pw) e.password = pw === "Enter a new password" ? "Enter a password" : pw;
+  return e;
 };
 
-const email = value => {
-  if (!isEmail(value)) {
-    return (
-      <div className="alert alert-danger" role="alert">
-        This is not a valid email.
-      </div>
-    );
-  }
-};
+export default function Register() {
+  const [form, setForm] = useState(EMPTY);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const [successful, setSuccessful] = useState(false);
 
-const vusername = value => {
-  if (value.length < 3 || value.length > 20) {
-    return (
-      <div className="alert alert-danger" role="alert">
-        The username must be between 3 and 20 characters.
-      </div>
-    );
-  }
-};
+  const set = (name) => (e) => {
+    const value = name === "mobilenum" ? e.target.value.replace(/\D/g, "").slice(0, 10) : e.target.value;
+    setForm((f) => ({ ...f, [name]: value }));
+    setErrors((x) => ({ ...x, [name]: "" }));
+  };
 
-const vpassword = value => {
-  if (value.length < 6 || value.length > 40) {
-    return (
-      <div className="alert alert-danger" role="alert">
-        The password must be between 6 and 40 characters.
-      </div>
-    );
-  }
-};
-const vmobilenum = value => {
-  if (value.length < 10 || value.length > 10) {
-    return (
-      <div className="alert alert-danger" role="alert">
-        The Mobile number is Invalid.
-      </div>
-    );
-  }
-};
-
-export default class Register extends Component {
-  constructor(props) {
-    super(props);
-    this.handleRegister = this.handleRegister.bind(this);
-    this.onChangeUsername = this.onChangeUsername.bind(this);
-    this.onChangeEmail = this.onChangeEmail.bind(this);
-    this.onChangePassword = this.onChangePassword.bind(this);
-    this.onChangeFirstname = this.onChangeFirstname.bind(this);
-    this.onChangeLastname = this.onChangeLastname.bind(this);
-    this.onChangeMobileNumber = this.onChangeMobileNumber.bind(this);
-    this.state = {
-      username: "",
-      email: "",
-      password: "",
-      firstname:"",
-      lastname:"",
-      mobilenum:"",
-      successful: false,
-      message: ""
-    };
-  }
-
-  onChangeUsername(e) {
-    this.setState({
-      username: e.target.value
-    });
-  }
-
-  onChangeEmail(e) {
-    this.setState({
-      email: e.target.value
-    });
-  }
-
-  onChangePassword(e) {
-    this.setState({
-      password: e.target.value
-    });
-  }
-  onChangeFirstname(e) {
-    this.setState({
-      firstname: e.target.value
-    });
-  }
-  onChangeLastname(e) {
-    this.setState({
-      lastname: e.target.value
-    });
-  }
-  onChangeMobileNumber(e) {
-    this.setState({
-      mobilenum: e.target.value
-    });
-  }
-
-  handleRegister(e) {
+  const handleRegister = (e) => {
     e.preventDefault();
-
-    this.setState({
-      message: "",
-      successful: false
-    });
-
-    this.form.validateAll();
-
-    if (this.checkBtn.context._errors.length === 0) {
-      AuthService.register(
-        this.state.username,
-        this.state.email,
-        this.state.password,
-        this.state.firstname,
-        this.state.lastname,
-        this.state.mobilenum
-      ).then(
-        response => {
-          this.setState({
-            message: response.data.message,
-            successful: true
-          });
-        },
-        error => {
-          const resMessage =
-            (error.response &&
-              error.response.data &&
-              error.response.data.message) ||
-            error.message ||
-            error.toString();
-
-          this.setState({
-            successful: false,
-            message: resMessage
-          });
-        }
-      );
-    }
-  }
-
-  render() {
-    return (
-      <div className="col-md-12">
-        <div className="card card-container">
-          <div className="login-logo-band">
-            <img src={logo} alt="Move My Bike" />
-          </div>
-          <h5 className="text-center mb-3">Create an account</h5>
-
-          <Form
-            onSubmit={this.handleRegister}
-            ref={c => {
-              this.form = c;
-            }}
-          >
-            {!this.state.successful && (
-              <div>
-                <div className="form-group">
-                  <label htmlFor="username">Username</label>
-                  <Input
-                    type="text"
-                    className="form-control"
-                    name="username"
-                    value={this.state.username}
-                    onChange={this.onChangeUsername}
-                    validations={[required, vusername]}
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="firstname">FirstName</label>
-                  <Input
-                    type="text"
-                    className="form-control"
-                    name="firstname"
-                    value={this.state.firstname}
-                    onChange={this.onChangeFirstname}
-                    validations={[required]}
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="lastname">LastName</label>
-                  <Input
-                    type="text"
-                    className="form-control"
-                    name="lastname"
-                    value={this.state.lastname}
-                    onChange={this.onChangeLastname}
-                    validations={[required]}
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="mobilenum">MobileNumber</label>
-                  <Input
-                    type="text"
-                    className="form-control"
-                    name="mobilenum"
-                    value={this.state.mobilenum}
-                    onChange={this.onChangeMobileNumber}
-                    validations={[required,vmobilenum]}
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label htmlFor="email">Email</label>
-                  <Input
-                    type="text"
-                    className="form-control"
-                    name="email"
-                    value={this.state.email}
-                    onChange={this.onChangeEmail}
-                    validations={[required, email]}
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label htmlFor="password">Password</label>
-                  <Input
-                    type="password"
-                    className="form-control"
-                    name="password"
-                    value={this.state.password}
-                    onChange={this.onChangePassword}
-                    validations={[required, vpassword]}
-                  />
-                </div>
-
-                <div className="form-group">
-                  <button className="btn btn-primary btn-block">Sign Up</button>
-                </div>
-              </div>
-            )}
-
-            {this.state.message && (
-              <div className="form-group">
-                <div
-                  className={
-                    this.state.successful
-                      ? "alert alert-success"
-                      : "alert alert-danger"
-                  }
-                  role="alert"
-                >
-                  {this.state.message}
-                </div>
-                {this.state.successful && (
-                  <div className="text-center">
-                    <Link to="/login">Go to Login</Link>
-                  </div>
-                )}
-              </div>
-            )}
-            {!this.state.successful && (
-              <div className="text-center" style={{ fontSize: 14 }}>
-                Already have an account? <Link to="/login">Login</Link>
-              </div>
-            )}
-            <CheckButton
-              style={{ display: "none" }}
-              ref={c => {
-                this.checkBtn = c;
-              }}
-            />
-          </Form>
-        </div>
-      </div>
+    if (saving) return;
+    setMessage("");
+    const found = validate(form);
+    setErrors(found);
+    if (Object.keys(found).length) return;
+    setSaving(true);
+    AuthService.register(
+      form.username.trim(), form.email.trim(), form.password,
+      form.firstname.trim(), form.lastname.trim(), form.mobilenum
+    ).then(
+      (response) => {
+        setSuccessful(true);
+        setMessage(response?.data?.message || "Account created. You can now log in.");
+        setForm(EMPTY); // don't keep the password in memory
+        setSaving(false);
+      },
+      (error) => {
+        logError("Sign up failed", error);
+        setSuccessful(false);
+        setMessage(getFriendlyErrorMessage(error, "Could not create the account. Please try again."));
+        setForm((f) => ({ ...f, password: "" }));
+        setSaving(false);
+      }
     );
-  }
+  };
+
+  const field = (name, label, type = "text", autoComplete) => (
+    <div className="form-group">
+      <label htmlFor={name}>{label}</label>
+      <input id={name} name={name} type={type} autoComplete={autoComplete}
+        className={`form-control${errors[name] ? " is-invalid" : ""}`}
+        value={form[name]} onChange={set(name)} />
+      {errors[name] && <div className="invalid-feedback">{errors[name]}</div>}
+    </div>
+  );
+
+  return (
+    <div className="col-md-12">
+      <div className="card card-container">
+        <div className="login-logo-band">
+          <img src={logo} alt="Move My Bike" />
+        </div>
+        <h5 className="text-center mb-3">Create an account</h5>
+
+        {!successful && (
+          <form onSubmit={handleRegister} noValidate>
+            {field("username", "Username", "text", "username")}
+            {field("firstname", "First name", "text", "given-name")}
+            {field("lastname", "Last name", "text", "family-name")}
+            {field("mobilenum", "Mobile number", "tel", "tel-national")}
+            {field("email", "Email", "email", "email")}
+            {field("password", "Password", "password", "new-password")}
+            <div className="form-group">
+              <button className="btn btn-primary btn-block" disabled={saving}>
+                {saving ? "Creating account…" : "Sign Up"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {message && (
+          <div className="form-group">
+            <div className={successful ? "alert alert-success" : "alert alert-danger"} role="alert">
+              {message}
+            </div>
+            {successful && (
+              <div className="text-center">
+                <Link to="/login">Go to Login</Link>
+              </div>
+            )}
+          </div>
+        )}
+        {!successful && (
+          <div className="text-center" style={{ fontSize: 14 }}>
+            Already have an account? <Link to="/login">Login</Link>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }

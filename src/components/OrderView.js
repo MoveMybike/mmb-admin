@@ -23,6 +23,9 @@ import EditBooking from './EditBooking';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
 import { PAYMENT_STATUS, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
+import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
+import CountBadge from './CountBadge';
+import { logError } from "../utils/logError";
 
 // Once a booking reaches Booking Confirmed, the side outcomes (Postponed, No Response,
 // On Hold, Cancelled) are hidden from everyone except Admins.
@@ -129,14 +132,24 @@ const matchesFilter = (row, filter) => {
   if (filter === FILTER_ATTENTION) return needsAttention(row);
   return row?.status === filter;
 };
-// Name (any part, any case), Track ID, or mobile number (digits).
+// Email (any part, any case) or mobile number (digits).
 const matchesSearch = (row, text) => {
   const q = text.trim().toLowerCase();
   if (!q) return true;
-  if (String(row?.senderName ?? '').toLowerCase().includes(q)) return true;
-  if (String(row?.trackId ?? '').toLowerCase().includes(q)) return true;
+  if (String(row?.senderEmail ?? '').toLowerCase().includes(q)) return true;
+  // Mobile: digits only, and only when the text is mostly digits (so "ravi@x1.com" doesn't match on "1").
   const qDigits = q.replace(/\D/g, '');
-  return qDigits.length > 0 && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
+  const looksLikeNumber = qDigits.length > 0 && /^[\d\s+\-()]+$/.test(q);
+  return looksLikeNumber && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
+};
+// "Created by" filter: '' means anyone; NO_CREATOR picks bookings with no creator recorded.
+const CREATOR_ANY = '';
+const NO_CREATOR = '__none__';
+const creatorOf = (row) => String(row?.createdBy ?? '').trim();
+const matchesCreator = (row, creator) => {
+  if (creator === CREATOR_ANY) return true;
+  if (creator === NO_CREATOR) return creatorOf(row) === '';
+  return creatorOf(row) === creator;
 };
 
 
@@ -171,6 +184,7 @@ const OrderView = ({
   // Filter chips and search: they work on the bookings loaded on this page only.
   const [statusFilter, setStatusFilter] = useState(initialFilter);
   const [search, setSearch] = useState("");
+  const [creatorFilter, setCreatorFilter] = useState(CREATOR_ANY);
   const [formCityData, setFdata] = useState([]);
   const [toCityData, setTdata] = useState([]);
 
@@ -203,7 +217,7 @@ const OrderView = ({
         setFdata(result?.fromCities || []);
         setTdata(result?.toCities || []);
       })
-      .catch((error) => console.error('Failed to load cities:', error));
+      .catch((error) => logError('Failed to load cities', error));
     return () => { active = false; };
   }, []);
 
@@ -254,7 +268,7 @@ const OrderView = ({
       setPaymentSaving(false);
       setPaymentRow(null);
     } catch (error) {
-      console.error("Payment update failed:", error);
+      logError("Payment update failed", error);
       setPaymentError(getFriendlyErrorMessage(error, "Failed to update the payment. Please try again."));
       setPaymentSaving(false);
     }
@@ -311,7 +325,7 @@ const OrderView = ({
       setPostponedDate("");
       setApproveComments("");
     } catch (error) {
-      console.error("Status update failed:", error);
+      logError("Status update failed", error);
       // Keep the dialog open with the choice made.
       setApproveError(getFriendlyErrorMessage(error, "Failed to update the booking status. Please try again."));
       setApproveSaving(false);
@@ -423,6 +437,14 @@ const OrderView = ({
       minWidth: '130px',
     },
     {
+      name: 'Channel',
+      cell: row => (bookingChannelLabel(row.bookingChannel) ? (
+        <Chip size="small" variant="outlined" label={bookingChannelLabel(row.bookingChannel)}
+          color={bookingChannelColor(row.bookingChannel)} />
+      ) : '-'),
+      minWidth: '110px',
+    },
+    {
       name: 'Created Date',
       selector: row => formatDate(row.createDate),
       minWidth: '140px',
@@ -498,7 +520,7 @@ const OrderView = ({
       }
       return true;
     } catch (err) {
-      console.error('Copy failed', err);
+      logError('Copy failed', err);
       return false;
     }
   };
@@ -678,6 +700,7 @@ const OrderView = ({
         <DetailRow label="Payment">
           <b style={{ color: isPaid(data) ? '#198754' : undefined }}>{paymentText(data)}</b>
         </DetailRow>
+        <DetailRow label="Channel"><b>{bookingChannelLabel(data.bookingChannel) || '-'}</b></DetailRow>
       </DetailPanel>
     )
   };
@@ -692,8 +715,21 @@ const OrderView = ({
         count: loadedRows.filter((r) => r.status === s.code).length }))
       .filter((c) => c.count > 0 || c.key === statusFilter),
   ];
-  const filteredRows = loadedRows.filter((r) => matchesFilter(r, statusFilter) && matchesSearch(r, search));
-  const filtering = statusFilter !== FILTER_ALL || search.trim() !== '';
+  // Creators on this page, A–Z, with counts; the chosen one stays listed even if no row has it now.
+  const creatorCounts = loadedRows.reduce((acc, r) => {
+    const c = creatorOf(r);
+    if (c) acc[c] = (acc[c] || 0) + 1;
+    return acc;
+  }, {});
+  if (creatorFilter !== CREATOR_ANY && creatorFilter !== NO_CREATOR && !(creatorFilter in creatorCounts)) {
+    creatorCounts[creatorFilter] = 0;
+  }
+  const creators = Object.keys(creatorCounts).sort((a, b) => a.localeCompare(b));
+  const noCreatorCount = loadedRows.filter((r) => creatorOf(r) === '').length;
+
+  const filteredRows = loadedRows.filter((r) => matchesFilter(r, statusFilter)
+    && matchesCreator(r, creatorFilter) && matchesSearch(r, search));
+  const filtering = statusFilter !== FILTER_ALL || creatorFilter !== CREATOR_ANY || search.trim() !== '';
 
   const CSV_COLUMNS = [
     { header: 'Track ID', value: (r) => r.trackId },
@@ -715,6 +751,7 @@ const OrderView = ({
     { header: 'Total', value: (r) => r.priceDetails?.totalCharges ?? r.totalCharges },
     { header: 'Payment Status', value: (r) => (isPaid(r) ? 'Paid' : 'Unpaid') },
     { header: 'Payment Mode', value: (r) => (isPaid(r) ? paymentModeLabel(r.paymentMode) : '') },
+    { header: 'Channel', value: (r) => bookingChannelLabel(r.bookingChannel) },
     { header: 'Created Date', value: (r) => formatDate(r.createDate) },
     { header: 'Created By', value: (r) => r.createdBy },
     { header: 'Last Updated Date', value: (r) => formatDate(r.lastUpdateDate) },
@@ -751,9 +788,21 @@ const OrderView = ({
                 : { borderColor: c.color || undefined, color: c.color || undefined }} />
           );
         })}
-        <TextField size="small" variant="standard" placeholder="Search name, mobile or Track ID"
+        <Select size="small" variant="standard" displayEmpty
+          value={creatorFilter} onChange={(e) => setCreatorFilter(e.target.value)}
+          sx={{ minWidth: 180, ml: 'auto' }}
+          inputProps={{ 'aria-label': 'Filter by created by' }}>
+          <MenuItem value={CREATOR_ANY}>Created by: anyone</MenuItem>
+          {creators.map((c) => (
+            <MenuItem key={c} value={c}>{c} ({creatorCounts[c]})</MenuItem>
+          ))}
+          {(noCreatorCount > 0 || creatorFilter === NO_CREATOR) && (
+            <MenuItem value={NO_CREATOR}>Not recorded ({noCreatorCount})</MenuItem>
+          )}
+        </Select>
+        <TextField size="small" variant="standard" placeholder="Search mobile or email"
           value={search} onChange={(e) => setSearch(e.target.value)}
-          sx={{ minWidth: 250, ml: 'auto' }}
+          sx={{ minWidth: 220 }}
           InputProps={{
             startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
             endAdornment: search ? (
@@ -802,7 +851,7 @@ const OrderView = ({
       </div>
       <div className="table-scroll">
         <DataTable
-          title="ALL Bookings"
+          title={<span>ALL Bookings<CountBadge count={paginationServer ? paginationTotalRows : loadedRows.length} /></span>}
           columns={visibleColumns}
           data={filteredRows}
           noDataComponent={filtering

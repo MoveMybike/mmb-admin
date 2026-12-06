@@ -17,6 +17,9 @@ import { bookingTypeInfo } from '../utils/bookingPrice';
 import { DetailPanel, DetailRow } from './DetailRow';
 import ContactLinks from './ContactLinks';
 import { ENQUIRY_STATUSES, ENQUIRY_STATUS_BY_CODE, ENQUIRY_CONVERTED } from '../constants/bookingStatus';
+import { logError } from "../utils/logError";
+import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
+import CountBadge from './CountBadge';
 
 // Enquiries still Open after this many days are flagged for follow-up.
 const FOLLOW_UP_DAYS = 3;
@@ -75,13 +78,25 @@ const matchesFilter = (row, filter) => {
   return row?.enquiryStatus === filter;
 };
 
-// Search text against the name (any part, any case) and the mobile number (digits only).
+// Search text against the email (any part, any case) and the mobile number (digits only).
 const matchesSearch = (row, text) => {
   const q = text.trim().toLowerCase();
   if (!q) return true;
-  if (String(row?.senderName ?? '').toLowerCase().includes(q)) return true;
+  if (String(row?.senderEmail ?? '').toLowerCase().includes(q)) return true;
+  // Mobile: digits only, and only when the text is mostly digits (so "ravi@x1.com" doesn't match on "1").
   const qDigits = q.replace(/\D/g, '');
-  return qDigits.length > 0 && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
+  const looksLikeNumber = qDigits.length > 0 && /^[\d\s+\-()]+$/.test(q);
+  return looksLikeNumber && String(row?.senderMobileNumber ?? '').replace(/\D/g, '').includes(qDigits);
+};
+
+// "Created by" filter: '' means anyone; NO_CREATOR picks enquiries with no creator recorded.
+const CREATOR_ANY = '';
+const NO_CREATOR = '__none__';
+const creatorOf = (row) => String(row?.createdBy ?? '').trim();
+const matchesCreator = (row, creator) => {
+  if (creator === CREATOR_ANY) return true;
+  if (creator === NO_CREATOR) return creatorOf(row) === '';
+  return creatorOf(row) === creator;
 };
 
 const PartialOrderView = ({
@@ -113,6 +128,7 @@ const PartialOrderView = ({
   // Filter chips and search: they work on the enquiries loaded on this page only.
   const [statusFilter, setStatusFilter] = useState(initialFilter);
   const [search, setSearch] = useState('');
+  const [creatorFilter, setCreatorFilter] = useState(CREATOR_ANY);
 
   // Audit columns are hidden by default; users can turn them on via the gear menu.
   const AUDIT_COLUMNS = ['Created Date', 'Created By', 'Last Updated Date', 'Last Updated By'];
@@ -143,7 +159,7 @@ const PartialOrderView = ({
         setFdata(result?.fromCities || []);
         setTdata(result?.toCities || []);
       })
-      .catch((error) => console.error('Failed to load cities:', error));
+      .catch((error) => logError('Failed to load cities', error));
     return () => { active = false; };
   }, []);
 
@@ -181,7 +197,7 @@ const PartialOrderView = ({
       setStatusRow(null);
       setSelectedStatus('');
     } catch (error) {
-      console.error("Status update failed:", error);
+      logError("Status update failed", error);
       setStatusError(getFriendlyErrorMessage(error, "Failed to update the enquiry status. Please try again."));
     } finally {
       setStatusSaving(false);
@@ -196,13 +212,13 @@ const PartialOrderView = ({
       cell: (row) => (isConverted(row) ? (
         <span className="text-muted" style={{ fontSize: 11 }}>Converted</span>
       ) : (
-        <div style={{ display: "flex", gap: "5px" }}>
+        <div style={{ display: "flex", gap: "8px" }}>
           <Button onClick={() => setConvertRow(row)} className="btnRed"
-            style={{ width: "50px", fontSize: '10px' }} title="Convert to booking">
+            style={{ minWidth: "80px", fontSize: '12px', whiteSpace: 'nowrap' }} title="Convert to booking">
             Convert
           </Button>
           <Button onClick={() => openStatusDialog(row)} className="btnRed-outlined"
-            style={{ width: "50px", fontSize: '10px' }} title="Update enquiry status">
+            style={{ minWidth: "70px", fontSize: '12px', whiteSpace: 'nowrap' }} title="Update enquiry status">
             Status
           </Button>
         </div>
@@ -210,7 +226,7 @@ const PartialOrderView = ({
       ignoreRowClick: true,
       allowOverflow: true,
       button: true,
-      width: "140px"
+      width: "190px"
     },
     {
       name: "Enquiry Status",
@@ -241,6 +257,15 @@ const PartialOrderView = ({
       minWidth: '160px',
     },
     {
+      name: 'Enquiry Date',
+      cell: row => (bookingDatePassed(row) ? (
+        <span style={{ color: '#dc3545', fontWeight: 600 }} title="Enquiry date has passed">
+          {formatDate(row.bookingDate)} (passed)
+        </span>
+      ) : formatDate(row.bookingDate)),
+      minWidth: '150px',
+    },
+    {
       name: 'Mobile Number',
       cell: row => <ContactLinks mobile={row.senderMobileNumber} />,
       minWidth: '190px',
@@ -256,19 +281,12 @@ const PartialOrderView = ({
       minWidth: '140px',
     },
     {
-      name: 'Booking Date',
-      cell: row => (bookingDatePassed(row) ? (
-        <span style={{ color: '#dc3545', fontWeight: 600 }} title="Booking date has passed">
-          {formatDate(row.bookingDate)} (passed)
-        </span>
-      ) : formatDate(row.bookingDate)),
-      minWidth: '150px',
-    },
-    {
-      name: 'Enquiry Price',
-      cell: row => formatEnqPrice(row),
-      right: true,
-      minWidth: '130px',
+      name: 'Channel',
+      cell: row => (bookingChannelLabel(row.bookingChannel) ? (
+        <Chip size="small" variant="outlined" label={bookingChannelLabel(row.bookingChannel)}
+          color={bookingChannelColor(row.bookingChannel)} />
+      ) : '-'),
+      minWidth: '110px',
     },
     {
       name: 'Created Date',
@@ -309,8 +327,9 @@ const PartialOrderView = ({
         <DetailRow label="From City"><b>{data.fromCity}</b></DetailRow>
         <DetailRow label="To City"><b>{data.toCity}</b></DetailRow>
         {type && <DetailRow label="Booking Type"><b>{type.label}</b></DetailRow>}
-        <DetailRow label="Booking Date"><b>{formatDate(data.bookingDate) || '-'}</b></DetailRow>
+        <DetailRow label="Enquiry Date"><b>{formatDate(data.bookingDate) || '-'}</b></DetailRow>
         <DetailRow label="Enquiry Price"><b>{formatEnqPrice(data) || '-'}</b></DetailRow>
+        <DetailRow label="Channel"><b>{bookingChannelLabel(data.bookingChannel) || '-'}</b></DetailRow>
         <DetailRow label="Created Date"><b>{formatDate(data.createDate)}</b></DetailRow>
         <DetailRow label="Mobile Number"><b><ContactLinks mobile={data.senderMobileNumber} /></b></DetailRow>
         <DetailRow label="Email">
@@ -344,8 +363,21 @@ const PartialOrderView = ({
         count: loadedRows.filter((r) => r.enquiryStatus === s.code).length }))
       .filter((c) => c.count > 0 || c.key === statusFilter),
   ];
-  const filteredRows = loadedRows.filter((r) => matchesFilter(r, statusFilter) && matchesSearch(r, search));
-  const filtering = statusFilter !== FILTER_ALL || search.trim() !== '';
+  // Creators on this page, A–Z, with counts; the chosen one stays listed even if no row has it now.
+  const creatorCounts = loadedRows.reduce((acc, r) => {
+    const c = creatorOf(r);
+    if (c) acc[c] = (acc[c] || 0) + 1;
+    return acc;
+  }, {});
+  if (creatorFilter !== CREATOR_ANY && creatorFilter !== NO_CREATOR && !(creatorFilter in creatorCounts)) {
+    creatorCounts[creatorFilter] = 0;
+  }
+  const creators = Object.keys(creatorCounts).sort((a, b) => a.localeCompare(b));
+  const noCreatorCount = loadedRows.filter((r) => creatorOf(r) === '').length;
+
+  const filteredRows = loadedRows.filter((r) => matchesFilter(r, statusFilter)
+    && matchesCreator(r, creatorFilter) && matchesSearch(r, search));
+  const filtering = statusFilter !== FILTER_ALL || creatorFilter !== CREATOR_ANY || search.trim() !== '';
 
   return (
     <>
@@ -362,9 +394,21 @@ const PartialOrderView = ({
                 : { borderColor: c.color || undefined, color: c.color || undefined }} />
           );
         })}
-        <TextField size="small" variant="standard" placeholder="Search name or mobile"
+        <Select size="small" variant="standard" displayEmpty
+          value={creatorFilter} onChange={(e) => setCreatorFilter(e.target.value)}
+          sx={{ minWidth: 180, ml: 'auto' }}
+          inputProps={{ 'aria-label': 'Filter by created by' }}>
+          <MenuItem value={CREATOR_ANY}>Created by: anyone</MenuItem>
+          {creators.map((c) => (
+            <MenuItem key={c} value={c}>{c} ({creatorCounts[c]})</MenuItem>
+          ))}
+          {(noCreatorCount > 0 || creatorFilter === NO_CREATOR) && (
+            <MenuItem value={NO_CREATOR}>Not recorded ({noCreatorCount})</MenuItem>
+          )}
+        </Select>
+        <TextField size="small" variant="standard" placeholder="Search mobile or email"
           value={search} onChange={(e) => setSearch(e.target.value)}
-          sx={{ minWidth: 220, ml: 'auto' }}
+          sx={{ minWidth: 220 }}
           InputProps={{
             startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
             endAdornment: search ? (
@@ -407,7 +451,10 @@ const PartialOrderView = ({
       </div>
       <div className="table-scroll">
         <DataTable
-          title={convertedView ? "Enquiries converted to bookings" : "Booking Enquiry"}
+          title={<span>
+            {convertedView ? 'Enquiries converted to bookings' : 'Booking Enquiry'}
+            <CountBadge count={paginationServer ? paginationTotalRows : (bookdata || []).length} />
+          </span>}
           columns={visibleColumns}
           data={filteredRows}
           noDataComponent={filtering

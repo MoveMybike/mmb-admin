@@ -4,6 +4,7 @@ import {
   Alert, CircularProgress,
 } from "@mui/material";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
+import { logError } from "../utils/logError";
 import "../App.css";
 
 // The backend sends the active flag as 1 / '1' / true.
@@ -98,7 +99,7 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
       setOpen(false);
       if (onSaved) onSaved(isEdit ? `${tidyName} updated` : `${tidyName} added to ${config.label} cities`);
     } catch (err) {
-      console.error('Failed to save city', err);
+      logError('Failed to save city', err);
       // Keep the dialog open with what was entered, and show the server's reason when it gives one.
       setSaveError(getFriendlyErrorMessage(err, 'Failed to save the city. Please try again.'));
     } finally {

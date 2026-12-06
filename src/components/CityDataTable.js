@@ -14,6 +14,7 @@ import SideNavComponent from "./SideNavComponent";
 import CityDialog, { isActiveCity } from "./CityDialog";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { downloadCsv } from "../utils/csv";
+import { logError } from "../utils/logError";
 
 const AUDIT_COLUMNS = ['Created Date', 'Created By', 'Last Updated Date', 'Last Updated By'];
 // The Price page reopens on this From city (see PriceDataTable).
@@ -59,7 +60,7 @@ function CityDataTable({ config }) {
     config.load()
       .then((result) => setCities(Array.isArray(result) ? result : (result?.content || [])))
       .catch((error) => {
-        console.error(`Failed to load ${config.label} cities`, error);
+        logError(`Failed to load ${config.label} cities`, error);
         setCities((c) => c ?? []);
         setLoadError(getFriendlyErrorMessage(error, `Unable to load the ${config.label} city list.`));
       })
@@ -96,7 +97,7 @@ function CityDataTable({ config }) {
       setCities((list) => (list || []).map((c) => (c.id === city.id ? { ...c, status: activate ? 1 : 0 } : c)));
       setToast(`${nameOf(city)} ${activate ? 'activated' : 'deactivated'}`);
     } catch (error) {
-      console.error('Failed to change city status', error);
+      logError('Failed to change city status', error);
       setLoadError(getFriendlyErrorMessage(error, 'Failed to change the status. Please try again.'));
     } finally {
       setTogglingId(null);

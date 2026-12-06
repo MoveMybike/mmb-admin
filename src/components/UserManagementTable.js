@@ -6,6 +6,7 @@ import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import SideNavComponent from "./SideNavComponent";
 import AddUserPopup from "./AddUserPopup";
+import { logError } from "../utils/logError";
 
 const roleLabel = (r) => {
   const name = (typeof r === "string" ? r : r?.name || "")
@@ -56,7 +57,7 @@ function UserManagementTable() {
         );
       })
       .catch((err) => {
-        console.error("Failed to load users", err);
+        logError("Failed to load users", err);
         setError(getFriendlyErrorMessage(err, "Unable to load users."));
         setUsers([]);
         setTotalRows(0);
@@ -108,7 +109,7 @@ function UserManagementTable() {
       await userService.updateUserStatus(row.id, nextStatus);
       await reload();
     } catch (err) {
-      console.error("Failed to update user status", err);
+      logError("Failed to update user status", err);
       alert(getFriendlyErrorMessage(err, "Failed to update user status."));
     } finally {
       setBusyId(null);

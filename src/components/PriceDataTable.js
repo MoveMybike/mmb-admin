@@ -14,6 +14,7 @@ import SideNavComponent from "./SideNavComponent";
 import EditPrice, { isActiveStatus, priceOf } from "./EditPrice";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { downloadCsv } from "../utils/csv";
+import { logError } from "../utils/logError";
 
 // Not sensitive (a city id): remembered so the page opens on the last city used.
 const LAST_CITY_KEY = 'pricePageFromCity';
@@ -75,7 +76,7 @@ function PriceDataTable() {
         setPrices(Array.isArray(result) ? result : (result?.content || []));
       })
       .catch((error) => {
-        console.error('Failed to load prices for from city', error);
+        logError('Failed to load prices for from city', error);
         setPrices([]);
         setLoadError(getFriendlyErrorMessage(error, 'Unable to load price details.'));
       })
@@ -108,7 +109,7 @@ function PriceDataTable() {
         if (match) selectFromCity(match.id);
       })
       .catch((error) => {
-        console.error('Failed to load cities', error);
+        logError('Failed to load cities', error);
         setCitiesError(getFriendlyErrorMessage(error, 'Unable to load the city list.'));
       });
   }, [selectFromCity]);
@@ -145,7 +146,7 @@ function PriceDataTable() {
       handlePriceUpdated(updated ?? payload);
       setToast(`${toCityOf(row)}: ${activate ? 'activated' : 'deactivated'}`);
     } catch (error) {
-      console.error('Failed to change price status', error);
+      logError('Failed to change price status', error);
       setLoadError(getFriendlyErrorMessage(error, 'Failed to change the status. Please try again.'));
     } finally {
       setTogglingId(null);

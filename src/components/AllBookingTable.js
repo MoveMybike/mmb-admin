@@ -5,6 +5,8 @@ import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { useSearchParams } from "react-router-dom";
 import OrderView, { FILTER_ATTENTION } from "./OrderView";
 import SideNavComponent from "./SideNavComponent";
+import { logError } from "../utils/logError";
+import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
 
 function AllBookingTable() {
   const [bookdata, setBookdata] = React.useState();
@@ -30,11 +32,21 @@ function AllBookingTable() {
   // Toggled to move the table's pager back to page 1.
   const [resetPager, setResetPager] = React.useState(false);
 
-  const fetchBookings = React.useCallback((pageNo, size, dir) => {
+  // Date filter (done on the server). dateKey only changes when the request would change.
+  const [dateFilter, setDateFilter] = React.useState(EMPTY_DATE_FILTER);
+  const dateKey = JSON.stringify(dateFilterParams(dateFilter));
+  const dateParams = React.useMemo(() => JSON.parse(dateKey), [dateKey]);
+  const handleDateFilterChange = (next) => {
+    setDateFilter(next);
+    setPage(1);
+    setResetPager((r) => !r);
+  };
+
+  const fetchBookings = React.useCallback((pageNo, size, dir, dates) => {
     setLoading(true);
     setLoadError('');
     // backend pages are 0-based
-    userService.getAllBookings(pageNo - 1, size, dir)
+    userService.getAllBookings(pageNo - 1, size, dir, dates)
       .then((result) => {
         let rows = result.content || [];
         const added = pendingNewBooking.current;
@@ -46,7 +58,7 @@ function AllBookingTable() {
         setTotalRows(result.totalCount || 0);
       })
       .catch((error) => {
-        console.error('Failed to load bookings', error);
+        logError('Failed to load bookings', error);
         setBookdata([]);
         setLoadError(getFriendlyErrorMessage(error, 'Unable to load bookings.'));
       })
@@ -54,8 +66,8 @@ function AllBookingTable() {
   }, []);
 
   React.useEffect(() => {
-    fetchBookings(page, perPage, direction);
-  }, [user?.jwt, page, perPage, direction, fetchBookings]);
+    fetchBookings(page, perPage, direction, dateParams);
+  }, [user?.jwt, page, perPage, direction, dateParams, fetchBookings]);
 
   const handleDirectionChange = (_event, next) => {
     if (!next) return; // exclusive toggle: ignore deselect
@@ -91,14 +103,14 @@ function AllBookingTable() {
         : null;
     setResetPager((r) => !r);
     if (page !== 1) setPage(1); // the page change triggers the reload
-    else fetchBookings(1, perPage, direction);
+    else fetchBookings(1, perPage, direction, dateParams);
   };
   const renderContent = () => {
     if (loadError) {
       return (
         <div className="alert alert-danger d-flex justify-content-between align-items-center" role="alert">
           <span>{loadError}</span>
-          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchBookings(page, perPage, direction)}>
+          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchBookings(page, perPage, direction, dateParams)}>
             Retry
           </button>
         </div>
@@ -148,6 +160,7 @@ function AllBookingTable() {
         <SideNavComponent />
       </div>
       <div className='col-md-10'>
+        <DateRangeFilter value={dateFilter} onChange={handleDateFilterChange} />
         {renderContent()}
       </div>
     </div>

@@ -33,9 +33,29 @@ const RequireAuth = ({ children, allow }) => {
 export default RequireAuth;
 
 // Only allow in-app paths after login ("/bookings?x=1"), never another site ("//evil.com", "https://…").
+// Browsers treat "\" like "/" and drop tabs / newlines inside URLs, so "/\evil.com" or "/<TAB>/evil.com"
+// can turn into "//evil.com"; React Router 6 has open-redirect advisories built on exactly that.
+// So: one leading "/", then no backslash, no control characters, and none of those smuggled in
+// percent-encoded ("%5C", "%09", "%2F%2F" …).
 export const safeNextPath = (next) => {
-  if (typeof next !== "string") return "/";
-  if (!next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/";
-  if (next.startsWith("/login")) return "/";
+  if (typeof next !== "string" || next.length > 2000) return "/";
+  let decoded = next;
+  try {
+    // Decode repeatedly so double-encoded tricks ("%255C") are caught too.
+    for (let i = 0; i < 3; i++) {
+      const once = decodeURIComponent(decoded);
+      if (once === decoded) break;
+      decoded = once;
+    }
+  } catch (e) {
+    return "/";
+  }
+  for (const candidate of [next, decoded]) {
+    if (!candidate.startsWith("/") || candidate.startsWith("//")) return "/";
+    if (candidate.includes("\\")) return "/";
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001F\u007F]/.test(candidate)) return "/";
+  }
+  if (/^\/login(\/|\?|#|$)/.test(next)) return "/";
   return next;
 };

@@ -7,6 +7,7 @@ import SideNavComponent from "./SideNavComponent";
 import AddEnquirypopup from "./AddEnquirypopup";
 import { STATUS, getBookingStatus } from "../constants/bookingStatus";
 import { getLoggedInUser } from "../utils/currentUser";
+import { logError } from "../utils/logError";
 
 // How often the counts refresh by themselves while the dashboard is open and visible.
 const AUTO_REFRESH_MS = 3 * 60 * 1000;
@@ -139,7 +140,7 @@ export default function Home() {
         setLastUpdated(new Date());
       })
       .catch((err) => {
-        console.error("Failed to load dashboard counts", err);
+        logError("Failed to load dashboard counts", err);
         if (activeRef.current) setError(getFriendlyErrorMessage(err, "Unable to load dashboard counts."));
       })
       .finally(() => {
@@ -176,7 +177,7 @@ export default function Home() {
         setFromCities(result?.fromCities || []);
         setToCities(result?.toCities || []);
       })
-      .catch((err) => console.error("Failed to load cities", err));
+      .catch((err) => logError("Failed to load cities", err));
     return () => { active = false; };
   }, []);
 

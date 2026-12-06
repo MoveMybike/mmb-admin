@@ -15,6 +15,7 @@ import CustomSelect from './SelectComponent';
 import { UserContext, UserDispatchContext, newBookingDefaults } from "../Context/MyContext";
 import { BOOKING_TYPES, bookingTypeInfo, toAmount, GST_RATE, calculateBookingPrice } from "../utils/bookingPrice";
 import { getLoggedInUserName } from "../utils/currentUser";
+import { logError } from "../utils/logError";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/; // accepts .in, .co.in, .io, .com …
 const MOBILE_RE = /^[6-9]\d{9}$/;                 // Indian mobile: 10 digits starting 6–9
@@ -135,7 +136,7 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
               : { ...prev.priceDetails, frieghtCharges: 0, serviceCharge: 0, taxamt: 0, totalCharges: 0 },
           }));
         })
-        .catch((error) => console.error('Failed to fetch price details:', error));
+        .catch((error) => logError('Failed to fetch price details', error));
     }
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -328,7 +329,7 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
       if (onAdded) onAdded(result);
       else setTimeout(() => window.location.reload(), 1500); // no in-place update: reload after the message
     } catch (error) {
-      console.error("Failed to add booking", error);
+      logError("Failed to add booking", error);
       // Keep the dialog open with everything entered.
       setSaveError(getFriendlyErrorMessage(error, isConvert
         ? "Failed to convert the enquiry. Please try again."

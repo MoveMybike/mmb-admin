@@ -1,8 +1,9 @@
 import axios from 'axios';
 import authHeader from './auth-header';
+import { logError } from "../utils/logError";
 
-const API_URL = process.env.REACT_APP_BACKEND_URL+'/v1/admin/';
-const API_CUS_URL = process.env.REACT_APP_BACKEND_URL+'/v1/cus/';
+const API_URL = import.meta.env.REACT_APP_BACKEND_URL + '/v1/admin/';
+const API_CUS_URL = import.meta.env.REACT_APP_BACKEND_URL + '/v1/cus/';
 
 // Every admin call sends authHeader(), which reads the signed-in user's token at call time
 // (a copy taken when this file loaded would go stale after logging out and in again).
@@ -51,14 +52,15 @@ class UserService {
   // ---- Bookings and enquiries --------------------------------------------------
   // direction: "FROM" (bookings originating in the city) | "TO" (bookings destined for it).
   // Ignored by the backend for city-scoped roles' city, which is locked to their own.
-  getAllBookings(page = 0, size = 50, direction = "FROM"){
-    return get('getAllBooking', { page, size, direction });
+  // dateParams: { fromDate, toDate, dateField } from DateRangeFilter's dateFilterParams(), or {}.
+  getAllBookings(page = 0, size = 50, direction = "FROM", dateParams = {}){
+    return get('getAllBooking', { page, size, direction, ...dateParams });
   }
   // view: 'open' (default) asks the server to leave out converted enquiries (status CV);
-  // 'converted' asks for only those. A server without these options ignores them and the page
-  // filters on screen, so either way the right rows are shown.
-  getPartialBookings(page = 0, size = 50, view = 'open'){
-    const params = { page, size };
+  // 'converted' asks for only those. The server filters before paging, so page counts are right;
+  // the page also filters on screen as a safety net.
+  getPartialBookings(page = 0, size = 50, view = 'open', dateParams = {}){
+    const params = { page, size, ...dateParams };
     if (view === 'converted') params.onlyConverted = true;
     else params.excludeConverted = true;
     return get('getEnq', params);
@@ -137,7 +139,7 @@ class UserService {
       });
       return response.data;
     } catch (error) {
-      console.error("Error fetching price details", error);
+      logError("Error fetching price details", error);
       return undefined;
     }
   };
@@ -156,8 +158,8 @@ class UserService {
 
   // page (0-based) and size are sent for server-side paging; a backend that does not page yet
   // ignores them and returns the full list.
-  getBookingsByStatus(bookingStatus, page, size){
-    const params = { bookingStatus };
+  getBookingsByStatus(bookingStatus, page, size, dateParams = {}){
+    const params = { bookingStatus, ...dateParams };
     if (page !== undefined) params.page = page;
     if (size !== undefined) params.size = size;
     return get('getBookingByStatus', params);

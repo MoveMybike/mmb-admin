@@ -5,6 +5,8 @@ import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import OrderView from "./OrderView";
 import SideNavComponent from "./SideNavComponent";
 import { BOOKING_STATUS_BY_CODE } from "../constants/bookingStatus";
+import { logError } from "../utils/logError";
+import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
 
 function StatusBookingTable() {
   const { status } = useParams();
@@ -23,10 +25,22 @@ function StatusBookingTable() {
   // A new status starts again from page 1.
   React.useEffect(() => { setPage(1); }, [status]);
 
+  // Date filter (done on the server). dateKey only changes when the request would change.
+  const [dateFilter, setDateFilter] = React.useState(EMPTY_DATE_FILTER);
+  const dateKey = JSON.stringify(dateFilterParams(dateFilter));
+  const dateParams = React.useMemo(() => JSON.parse(dateKey), [dateKey]);
+  // Toggled to move the table's pager back to page 1.
+  const [resetPager, setResetPager] = React.useState(false);
+  const handleDateFilterChange = (next) => {
+    setDateFilter(next);
+    setPage(1);
+    setResetPager((r) => !r);
+  };
+
   const load = React.useCallback(() => {
     setLoading(true);
     setLoadError('');
-    userService.getBookingsByStatus(status, page - 1, perPage) // backend pages are 0-based
+    userService.getBookingsByStatus(status, page - 1, perPage, dateParams) // backend pages are 0-based
       .then((result) => {
         if (Array.isArray(result)) {
           setServerPaged(false);
@@ -39,12 +53,12 @@ function StatusBookingTable() {
         }
       })
       .catch((error) => {
-        console.error('Failed to load bookings by status', error);
+        logError('Failed to load bookings by status', error);
         setBookdata([]);
         setLoadError(getFriendlyErrorMessage(error, 'Unable to load bookings.'));
       })
       .finally(() => setLoading(false));
-  }, [status, page, perPage]);
+  }, [status, page, perPage, dateParams]);
 
   React.useEffect(() => {
     load();
@@ -115,6 +129,7 @@ function StatusBookingTable() {
             paginationServer: true,
             paginationTotalRows: totalRows,
             paginationDefaultPage: page,
+            paginationResetDefaultPage: resetPager,
             paginationPerPage: perPage,
             onChangePage: (p) => setPage(p),
             onChangeRowsPerPage: (size, p) => { setPerPage(size); setPage(p); },
@@ -136,6 +151,7 @@ function StatusBookingTable() {
           </button>
           <h5 className="mb-0">{title}</h5>
         </div>
+        <DateRangeFilter value={dateFilter} onChange={handleDateFilterChange} />
         {renderContent()}
       </div>
     </div>

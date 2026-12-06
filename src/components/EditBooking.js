@@ -7,6 +7,7 @@ import {
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { ALL_BOOKING_STATUSES } from "../constants/bookingStatus";
+import { logError } from "../utils/logError";
 import "../App.css";
 
 const PICKUP_OPTIONS = { 201: "Station", 202: "Door" };
@@ -445,7 +446,7 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
         : 'No changes were made');
       closeNow();
     } catch (err) {
-      console.error('Failed to update booking', err);
+      logError('Failed to update booking', err);
       // Keep the dialog open so the edits are not lost.
       setSaveError(getFriendlyErrorMessage(err, 'Failed to update booking. Please try again.'));
     } finally {

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import AuthService from "../services/auth.service";
 import { isServiceUnavailable, SERVICE_UNAVAILABLE_MESSAGE } from "../services/setup-interceptors";
 import { safeNextPath } from "../common/RequireAuth";
@@ -71,7 +71,7 @@ export default function Login() {
         <div className="login-logo-band">
           <img src={logo} alt="Move My Bike" />
         </div>
-        <h5 className="text-center mb-3">Admin sign in</h5>
+        <h5 className="text-center mb-3">MMB Login</h5>
 
         {expired && (
           <div className="alert alert-warning py-2" role="status">
@@ -143,10 +143,6 @@ export default function Login() {
             </div>
           )}
         </form>
-
-        <div className="text-center mt-2" style={{ fontSize: 14 }}>
-          Don't have an account? <Link to="/register">Sign Up</Link>
-        </div>
       </div>
     </div>
   );

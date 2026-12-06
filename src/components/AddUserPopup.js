@@ -6,6 +6,7 @@ import {
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { passwordProblem } from "./ChangePasswordDialog";
+import { logError } from "../utils/logError";
 import "../App.css";
 
 // Roles an admin can assign. `key` is the exact authority string sent to and
@@ -53,7 +54,7 @@ const AddUserPopup = ({ user, label, onSaved }) => {
     if (!open || cities.length) return;
     Promise.resolve(userService.getFromCities())
       .then((res) => setCities(Array.isArray(res) ? res : res?.content || []))
-      .catch((err) => console.error("Failed to load cities", err));
+      .catch((err) => logError("Failed to load cities", err));
   }, [open, cities.length]);
 
   const resetFromProps = () => {
@@ -142,7 +143,7 @@ const AddUserPopup = ({ user, label, onSaved }) => {
       handleClose();
       if (onSaved) onSaved(record, isEdit);
     } catch (err) {
-      console.error("Failed to save user", err);
+      logError("Failed to save user", err);
       alert(getFriendlyErrorMessage(err, "Failed to save user. Please try again."));
     } finally {
       setSaving(false);
