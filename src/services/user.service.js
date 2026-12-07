@@ -167,6 +167,20 @@ class UserService {
     return get('dashboardStats');
   }
 
+  // ---- Login activity (admin only) -------------------------------------------
+  // dates: { fromDate, toDate } as YYYY-MM-DD, either optional.
+  // -> { totalLogins, totalFailed, activeUsers, users: [...], daily: [{ date, logins, failed }] }
+  getLoginActivitySummary(dates = {}){
+    return get('loginActivity/summary', dates);
+  }
+  // Individual sign-in attempts, newest first. filters: { username, success } (both optional).
+  getLoginHistory(page = 0, size = 50, dates = {}, filters = {}){
+    const params = { page, size, ...dates };
+    if (filters.username) params.username = filters.username;
+    if (filters.success === true || filters.success === false) params.success = filters.success;
+    return get('loginActivity/history', params);
+  }
+
   // page (0-based) and size are sent for server-side paging; a backend that does not page yet
   // ignores them and returns the full list.
   getBookingsByStatus(bookingStatus, page, size, dateParams = {}){

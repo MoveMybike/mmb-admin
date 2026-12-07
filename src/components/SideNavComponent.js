@@ -39,6 +39,7 @@ export class SideNavComponent extends Component {
       canSeeMasterData(roles) && { to: "/toCities", label: "To City" },
       canSeeMasterData(roles) && { to: "/prices", label: "Price" },
       canManageUsers(roles) && { to: "/users", label: "User Management" },
+      canManageUsers(roles) && { to: "/login-activity", label: "Login Activity" },
     ].filter(Boolean);
     const content = links.map(renderLink);
 

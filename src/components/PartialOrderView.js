@@ -18,6 +18,7 @@ import { DetailPanel, DetailRow } from './DetailRow';
 import ContactLinks from './ContactLinks';
 import { ENQUIRY_STATUSES, ENQUIRY_STATUS_BY_CODE, ENQUIRY_CONVERTED } from '../constants/bookingStatus';
 import { logError } from "../utils/logError";
+import { isAdmin } from "../common/roles";
 import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
 import CountBadge from './CountBadge';
 
@@ -129,6 +130,8 @@ const PartialOrderView = ({
   const [statusFilter, setStatusFilter] = useState(initialFilter);
   const [search, setSearch] = useState('');
   const [creatorFilter, setCreatorFilter] = useState(CREATOR_ANY);
+  // The "Created by" filter is for Admins only.
+  const showCreatorFilter = isAdmin();
 
   // Audit columns are hidden by default; users can turn them on via the gear menu.
   const AUDIT_COLUMNS = ['Created Date', 'Created By', 'Last Updated Date', 'Last Updated By'];
@@ -394,21 +397,24 @@ const PartialOrderView = ({
                 : { borderColor: c.color || undefined, color: c.color || undefined }} />
           );
         })}
-        <Select size="small" variant="standard" displayEmpty
-          value={creatorFilter} onChange={(e) => setCreatorFilter(e.target.value)}
-          sx={{ minWidth: 180, ml: 'auto' }}
-          inputProps={{ 'aria-label': 'Filter by created by' }}>
-          <MenuItem value={CREATOR_ANY}>Created by: anyone</MenuItem>
-          {creators.map((c) => (
-            <MenuItem key={c} value={c}>{c} ({creatorCounts[c]})</MenuItem>
-          ))}
-          {(noCreatorCount > 0 || creatorFilter === NO_CREATOR) && (
-            <MenuItem value={NO_CREATOR}>Not recorded ({noCreatorCount})</MenuItem>
-          )}
-        </Select>
+        {/* "Created by" filter: Admin only. */}
+        {showCreatorFilter && (
+          <Select size="small" variant="standard" displayEmpty
+            value={creatorFilter} onChange={(e) => setCreatorFilter(e.target.value)}
+            sx={{ minWidth: 180, ml: 'auto' }}
+            inputProps={{ 'aria-label': 'Filter by created by' }}>
+            <MenuItem value={CREATOR_ANY}>Created by: anyone</MenuItem>
+            {creators.map((c) => (
+              <MenuItem key={c} value={c}>{c} ({creatorCounts[c]})</MenuItem>
+            ))}
+            {(noCreatorCount > 0 || creatorFilter === NO_CREATOR) && (
+              <MenuItem value={NO_CREATOR}>Not recorded ({noCreatorCount})</MenuItem>
+            )}
+          </Select>
+        )}
         <TextField size="small" variant="standard" placeholder="Search mobile or email"
           value={search} onChange={(e) => setSearch(e.target.value)}
-          sx={{ minWidth: 220 }}
+          sx={{ minWidth: 220, ml: showCreatorFilter ? undefined : 'auto' }}
           InputProps={{
             startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
             endAdornment: search ? (

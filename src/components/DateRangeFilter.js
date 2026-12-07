@@ -78,11 +78,18 @@ export const dateFilterParams = (f) => {
 
 const show = (s) => (s ? dayjs(s).format('DD/MM/YYYY') : '…');
 
+// A filter set to one preset (worked out now), e.g. presetFilter('TODAY').
+export const presetFilter = (key, field = 'CREATED') => ({ preset: key, ...presetRange(key), field });
+
 /**
  * Controlled: `value` is { preset, from, to, field }; `onChange` gets the next value.
  * `showField` hides the Created / Booking date choice when false.
+ * `presets` limits the choices to those keys (default: all). Without 'ALL' among them there is
+ * no "clear" button, since the filter can't be cleared to all dates.
  */
-const DateRangeFilter = ({ value = EMPTY_DATE_FILTER, onChange, showField = true }) => {
+const DateRangeFilter = ({ value = EMPTY_DATE_FILTER, onChange, showField = true, presets }) => {
+  const options = presets ? DATE_PRESETS.filter((p) => presets.includes(p.key)) : DATE_PRESETS;
+  const canClear = !presets || presets.includes('ALL');
   const set = (patch) => onChange({ ...value, ...patch });
 
   const handlePreset = (e) => {
@@ -103,7 +110,7 @@ const DateRangeFilter = ({ value = EMPTY_DATE_FILTER, onChange, showField = true
       <FormControl size="small" sx={{ minWidth: 150 }}>
         <InputLabel id="date-preset-label">Date</InputLabel>
         <Select labelId="date-preset-label" label="Date" value={value.preset} onChange={handlePreset}>
-          {DATE_PRESETS.map((p) => <MenuItem key={p.key} value={p.key}>{p.label}</MenuItem>)}
+          {options.map((p) => <MenuItem key={p.key} value={p.key}>{p.label}</MenuItem>)}
         </Select>
       </FormControl>
 
@@ -135,7 +142,7 @@ const DateRangeFilter = ({ value = EMPTY_DATE_FILTER, onChange, showField = true
         </span>
       )}
 
-      {value.preset !== 'ALL' && (
+      {canClear && value.preset !== 'ALL' && (
         <Tooltip title="Clear date filter">
           <IconButton size="small" onClick={() => onChange({ ...EMPTY_DATE_FILTER, field: value.field })}>
             <ClearIcon fontSize="small" />

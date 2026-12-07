@@ -88,9 +88,8 @@ const allowedNextStatuses = (row) => {
 const REASON_REQUIRED = [STATUS.CN, STATUS.OH, STATUS.NR];
 
 // Payment updates (PUT /admin/payment/{id}) are allowed for Admin, Operator, Booking Agent and
-// City Manager (a City Manager records payments for the bookings of their own city: the list only
-// shows those). The backend must allow ROLE_CITY_MANAGER on this endpoint too (and keep it to
-// their own city), or it answers 403 and the dialog shows that error.
+// City Manager. The backend (Roles.PAYMENT_WRITE) keeps a City Manager to bookings leaving from or
+// arriving in their own city; any other booking answers 403 and the dialog shows that error.
 const PAYMENT_UPDATE_ROLES = ['ROLE_ADMIN', 'ROLE_OPERATOR', 'ROLE_BOOKING_AGENT', 'ROLE_CITY_MANAGER'];
 const canUpdatePaymentUser = () =>
   readStoredRoles().some((r) => PAYMENT_UPDATE_ROLES.includes(r));
@@ -341,6 +340,11 @@ const OrderView = ({
   };
 
   const canUpdatePayment = canUpdatePaymentUser();
+  // Adding and editing bookings is for Admin, Operator and Booking Agent (backend: BOOKING_WRITE);
+  // a City Manager only moves the status and records payments.
+  const canWriteBookings = !isCityManagerOnlyUser();
+  // The "Created by" filter is for Admins only.
+  const showCreatorFilter = isAdminUser();
 
   const handleStatusChange = (event) => {
     setSelectedStatus(event.target.value);
@@ -363,7 +367,9 @@ const OrderView = ({
                 </Button>
               </span>
             </Tooltip>
-            <EditBooking row={row} onUpdated={onUpdateRow} fromCities={formCityData} toCities={toCityData} />
+            {canWriteBookings && (
+              <EditBooking row={row} onUpdated={onUpdateRow} fromCities={formCityData} toCities={toCityData} />
+            )}
             {canUpdatePayment && (
               <Tooltip title={isPaid(row) ? `${paymentText(row)}: update payment` : 'Unpaid: record payment'}>
                 <Button onClick={() => openPaymentDialog(row)} size="small" variant="contained"
@@ -379,7 +385,7 @@ const OrderView = ({
       ignoreRowClick: true,
       allowOverflow: true,
       button: true,
-      minWidth: canUpdatePayment ? '250px' : '180px',
+      minWidth: canUpdatePayment && canWriteBookings ? '250px' : '180px',
     },
     {
       name: 'Name',
@@ -799,21 +805,24 @@ const OrderView = ({
                 : { borderColor: c.color || undefined, color: c.color || undefined }} />
           );
         })}
-        <Select size="small" variant="standard" displayEmpty
-          value={creatorFilter} onChange={(e) => setCreatorFilter(e.target.value)}
-          sx={{ minWidth: 180, ml: 'auto' }}
-          inputProps={{ 'aria-label': 'Filter by created by' }}>
-          <MenuItem value={CREATOR_ANY}>Created by: anyone</MenuItem>
-          {creators.map((c) => (
-            <MenuItem key={c} value={c}>{c} ({creatorCounts[c]})</MenuItem>
-          ))}
-          {(noCreatorCount > 0 || creatorFilter === NO_CREATOR) && (
-            <MenuItem value={NO_CREATOR}>Not recorded ({noCreatorCount})</MenuItem>
-          )}
-        </Select>
+        {/* "Created by" filter: Admin only. */}
+        {showCreatorFilter && (
+          <Select size="small" variant="standard" displayEmpty
+            value={creatorFilter} onChange={(e) => setCreatorFilter(e.target.value)}
+            sx={{ minWidth: 180, ml: 'auto' }}
+            inputProps={{ 'aria-label': 'Filter by created by' }}>
+            <MenuItem value={CREATOR_ANY}>Created by: anyone</MenuItem>
+            {creators.map((c) => (
+              <MenuItem key={c} value={c}>{c} ({creatorCounts[c]})</MenuItem>
+            ))}
+            {(noCreatorCount > 0 || creatorFilter === NO_CREATOR) && (
+              <MenuItem value={NO_CREATOR}>Not recorded ({noCreatorCount})</MenuItem>
+            )}
+          </Select>
+        )}
         <TextField size="small" variant="standard" placeholder="Search mobile or email"
           value={search} onChange={(e) => setSearch(e.target.value)}
-          sx={{ minWidth: 220 }}
+          sx={{ minWidth: 220, ml: showCreatorFilter ? undefined : 'auto' }}
           InputProps={{
             startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
             endAdornment: search ? (
@@ -831,15 +840,20 @@ const OrderView = ({
           : 'Filters, search and export apply to the bookings on this page only.'}
       </div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px' }}>
-        <Tooltip title={filtering ? 'Download the filtered bookings as CSV' : 'Download the bookings on this page as CSV'}>
-          <span>
-            <Button size="small" startIcon={<FileDownloadIcon />} onClick={handleExport}
-              disabled={filteredRows.length === 0} sx={{ fontSize: '11px' }}>
-              Export CSV
-            </Button>
-          </span>
-        </Tooltip>
-        <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="booking" onAdded={onBookingAdded} />
+        {/* City Managers don't export booking data (customer details) to files. */}
+        {canWriteBookings && (
+          <Tooltip title={filtering ? 'Download the filtered bookings as CSV' : 'Download the bookings on this page as CSV'}>
+            <span>
+              <Button size="small" startIcon={<FileDownloadIcon />} onClick={handleExport}
+                disabled={filteredRows.length === 0} sx={{ fontSize: '11px' }}>
+                Export CSV
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+        {canWriteBookings && (
+          <AddEnquirypopup fdata={formCityData} tdata={toCityData} bType="booking" onAdded={onBookingAdded} />
+        )}
         <Tooltip title="Show / hide columns">
           <IconButton onClick={openColMenu} size="small">
             <SettingsIcon fontSize="small" />

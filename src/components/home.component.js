@@ -222,8 +222,11 @@ export default function Home() {
               onClick={() => loadCounts(true)} disabled={loading || refreshing}>
               {refreshing ? "Refreshing…" : "Refresh"}
             </button>
-            <AddEnquirypopup fdata={fromCities} tdata={toCities} bType="booking"
-              buttonLabel="Add Booking" onAdded={() => loadCounts(true)} />
+            {/* City Managers don't add bookings or enquiries (backend: BOOKING_WRITE). */}
+            {!isCityManagerOnly && (
+              <AddEnquirypopup fdata={fromCities} tdata={toCities} bType="booking"
+                buttonLabel="Add Booking" onAdded={() => loadCounts(true)} />
+            )}
             {canUseEnquiries && (
               <AddEnquirypopup fdata={fromCities} tdata={toCities} bType="pBooking"
                 buttonLabel="Add Enquiry" onAdded={() => loadCounts(true)} />

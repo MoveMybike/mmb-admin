@@ -1,5 +1,5 @@
 import React from "react";
-import { Chip, ToggleButton, ToggleButtonGroup } from "@mui/material";
+import { Chip } from "@mui/material";
 import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { useSearchParams } from "react-router-dom";
@@ -16,10 +16,17 @@ function AllBookingTable() {
   const [totalRows, setTotalRows] = React.useState(0);
   const [page, setPage] = React.useState(1); // react-data-table pages are 1-based
   const [perPage, setPerPage] = React.useState(50);
-  const [direction, setDirection] = React.useState("FROM"); // "FROM" | "TO"
   const [loading, setLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState('');
   const user = JSON.parse(localStorage.getItem('user'));
+
+  // City Managers are locked to their own city by the backend and always see all of its bookings:
+  // leaving or arriving, each matched by its status (direction ALL). Other roles keep FROM (their
+  // city, if any, is the origin city).
+  const isCityManagerOnly =
+    (user?.roles || []).includes("ROLE_CITY_MANAGER") &&
+    !(user?.roles || []).some((r) => r === "ROLE_ADMIN" || r === "ROLE_OPERATOR" || r === "ROLE_BOOKING_AGENT");
+  const direction = isCityManagerOnly ? "ALL" : "FROM";
   // ?filter=attention (from the dashboard) opens with the "Needs attention" chip selected.
   const [searchParams, setSearchParams] = useSearchParams();
   const initialFilter = searchParams.get('filter') === 'attention' ? FILTER_ATTENTION : undefined;
@@ -34,11 +41,6 @@ function AllBookingTable() {
     setResetPager((r) => !r);
   };
 
-  // City Managers are locked to their own city by the backend; they choose
-  // whether to see bookings leaving it (From) or arriving at it (To).
-  const isCityManagerOnly =
-    (user?.roles || []).includes("ROLE_CITY_MANAGER") &&
-    !(user?.roles || []).some((r) => r === "ROLE_ADMIN" || r === "ROLE_OPERATOR" || r === "ROLE_BOOKING_AGENT");
 
   // A booking just created: kept on top of the next page-1 load if the server list doesn't include it yet.
   const pendingNewBooking = React.useRef(null);
@@ -103,12 +105,6 @@ function AllBookingTable() {
     fetchBookings(page, perPage, direction, dateParams, paymentFilter, sortRequest);
   }, [user?.jwt, page, perPage, direction, dateParams, paymentFilter, sortRequest, fetchBookings]);
 
-  const handleDirectionChange = (_event, next) => {
-    if (!next) return; // exclusive toggle: ignore deselect
-    setDirection(next);
-    setPage(1);
-  };
-
   const handlePageChange = (newPage) => {
     setPage(newPage);
   };
@@ -155,21 +151,6 @@ function AllBookingTable() {
     }
     return (
       <>
-        {isCityManagerOnly && (
-          <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "12px" }}>
-            <span style={{ fontWeight: 600 }}>Show bookings:</span>
-            <ToggleButtonGroup
-              exclusive
-              size="small"
-              color="primary"
-              value={direction}
-              onChange={handleDirectionChange}
-            >
-              <ToggleButton value="FROM">From my city</ToggleButton>
-              <ToggleButton value="TO">To my city</ToggleButton>
-            </ToggleButtonGroup>
-          </div>
-        )}
       <OrderView
         bookdata={bookdata}
         onUpdateRow={handleRowUpdate}

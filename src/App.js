@@ -23,6 +23,7 @@ import { UserProvider } from "./Context/MyContext";
 import ToCityDataTable from "./components/ToCityDataTable";
 import PriceDataTable from "./components/PriceDataTable";
 import UserManagementTable from "./components/UserManagementTable";
+import LoginActivity from "./components/LoginActivity";
 
 class App extends Component {
   constructor(props) {
@@ -126,6 +127,7 @@ class App extends Component {
             <Route path="/toCities" element={<RequireAuth allow={canSeeMasterData}><ToCityDataTable /></RequireAuth>} />
             <Route path="/prices" element={<RequireAuth allow={canSeeMasterData}><PriceDataTable /></RequireAuth>} />
             <Route path="/users" element={<RequireAuth allow={canManageUsers}><UserManagementTable /></RequireAuth>} />
+            <Route path="/login-activity" element={<RequireAuth allow={canManageUsers}><LoginActivity /></RequireAuth>} />
 
             {/* Public sign-up (open to anyone who can reach the site). */}
             <Route path="/register" element={<Register />} />
