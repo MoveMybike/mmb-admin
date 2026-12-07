@@ -22,6 +22,12 @@ export const tokenExpiryMs = (token) => {
   return payload && typeof payload.exp === 'number' ? payload.exp * 1000 : null;
 };
 
+// Issue time of the token in milliseconds since epoch, or null.
+export const tokenIssuedMs = (token) => {
+  const payload = parseJwt(token);
+  return payload && typeof payload.iat === 'number' ? payload.iat * 1000 : null;
+};
+
 // True when the token can be read and has not expired. A token without an exp claim is treated
 // as invalid, matching the previous behaviour.
 export const isTokenValid = (token) => {

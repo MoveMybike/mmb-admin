@@ -4,6 +4,9 @@
 export const PAYMENT_STATUS = { UNPAID: 'UN', PAID: 'PD' };
 export const PAYMENT_MODE = { ONLINE: 'ON', CASH: 'CA' };
 
+// "Payment pending" only counts bookings whose bike is handed over: Delivered or Completed.
+export const PAYMENT_DUE_STATUSES = ['DL', 'CL'];
+
 export const PAYMENT_STATUSES = [
   { code: PAYMENT_STATUS.UNPAID, label: 'Unpaid' },
   { code: PAYMENT_STATUS.PAID, label: 'Paid' },

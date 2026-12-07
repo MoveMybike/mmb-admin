@@ -4,6 +4,7 @@ import { isTokenValid } from "../common/jwt";
 
 const API_URL = import.meta.env.REACT_APP_BACKEND_URL + '/api/auth/';
 export const SIGNIN_URL = API_URL + "signin";
+export const REFRESH_URL = API_URL + "refresh";
 
 // Copies of server data that older code saved in the browser. They hold customer names, phone
 // numbers and emails, nothing reads them back, and they must not outlive the session.
@@ -26,6 +27,27 @@ class AuthService {
         }
 
         return response.data;
+      });
+  }
+
+  // Renew the login: trades the current, still-valid token for a fresh one and stores it.
+  // Resolves to the stored user; rejects when the server refuses (expired, session cap reached,
+  // account inactive). The caller decides what to do then: this does not log out by itself.
+  refresh() {
+    const user = this.getCurrentUser();
+    if (!user?.jwt) return Promise.reject(new Error("Not logged in"));
+    return axios
+      .post(REFRESH_URL, null, { headers: { Authorization: `Bearer ${user.jwt}` } })
+      .then((response) => {
+        const data = response.data;
+        if (!data?.jwt) throw new Error("No token in the refresh response");
+        // Another tab may have logged out or in as someone else meanwhile: don't overwrite that.
+        const current = this.getCurrentUser();
+        if (!current || current.username !== user.username) throw new Error("Session changed in another tab");
+        const next = { ...current, ...data };
+        localStorage.setItem("user", JSON.stringify(next));
+        EventBus.dispatch("login", next);
+        return next;
       });
   }
 

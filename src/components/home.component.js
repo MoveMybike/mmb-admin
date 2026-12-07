@@ -6,6 +6,7 @@ import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import SideNavComponent from "./SideNavComponent";
 import AddEnquirypopup from "./AddEnquirypopup";
 import { STATUS, getBookingStatus } from "../constants/bookingStatus";
+import { PAYMENT_STATUS } from "../constants/payment";
 import { getLoggedInUser } from "../utils/currentUser";
 import { logError } from "../utils/logError";
 
@@ -293,6 +294,24 @@ export default function Home() {
             </div>
           );
         })}
+
+        {/* Payment status (not for City Managers; shown once the server provides these counts) */}
+        {!isCityManagerOnly && (loading
+          || asCount(counts?.paymentPending) !== null || asCount(counts?.paymentPaid) !== null) && (
+          <>
+            <h6 className="text-muted mb-2">Payments</h6>
+            <div className="row">
+              <Tile label="Payment Pending" color="#dc6b00" loading={loading}
+                count={asCount(counts?.paymentPending)}
+                hint="Delivered or completed bookings not yet paid"
+                onClick={() => navigate(`/bookings?payment=${PAYMENT_STATUS.UNPAID}`)} />
+              <Tile label="Paid" color="#198754" loading={loading}
+                count={asCount(counts?.paymentPaid)}
+                hint="Open bookings already paid"
+                onClick={() => navigate(`/bookings?payment=${PAYMENT_STATUS.PAID}`)} />
+            </div>
+          </>
+        )}
 
         {/* This month (admin; shown once the server provides these numbers) */}
         {isAdmin && month && (asCount(month.bookings) !== null || asCount(month.revenue) !== null) && (

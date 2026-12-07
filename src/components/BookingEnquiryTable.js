@@ -7,7 +7,8 @@ import { useSearchParams } from "react-router-dom";
 import PartialOrderView, { FILTER_FOLLOW_UP } from "./PartialOrderView";
 import { ENQUIRY_CONVERTED, STATUS } from "../constants/bookingStatus";
 import { logError } from "../utils/logError";
-import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
+import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams, defaultDateFilter } from "./DateRangeFilter";
+import SortSelect, { DEFAULT_SORT, sortParams } from "./SortSelect";
 
 // Two views of the enquiries:
 //  - "open": still being worked on (converted ones are bookings now and are left out);
@@ -33,7 +34,10 @@ function BookingEnquiryTable() {
   const initialFilter = view === VIEW_OPEN && searchParams.get('filter') === 'followup' ? FILTER_FOLLOW_UP : undefined;
 
   // Date filter (done on the server). dateKey only changes when the request would change.
-  const [dateFilter, setDateFilter] = React.useState(EMPTY_DATE_FILTER);
+  // Opens on the last month. The dashboard's follow-up link counts over all dates, so it opens
+  // with all dates to match the tile.
+  const [dateFilter, setDateFilter] = React.useState(() =>
+    (initialFilter ? EMPTY_DATE_FILTER : defaultDateFilter()));
   const dateKey = JSON.stringify(dateFilterParams(dateFilter));
   const dateParams = React.useMemo(() => JSON.parse(dateKey), [dateKey]);
   const handleDateFilterChange = (next) => {
@@ -42,11 +46,20 @@ function BookingEnquiryTable() {
     setResetPager((r) => !r);
   };
 
-  const fetchEnquiries = React.useCallback((pageNo, size, which, dates) => {
+  // Sort order (done on the server, so it holds across pages).
+  const [sort, setSort] = React.useState(DEFAULT_SORT);
+  const sortRequest = React.useMemo(() => sortParams(sort), [sort]);
+  const handleSortChange = (next) => {
+    setSort(next);
+    setPage(1);
+    setResetPager((r) => !r);
+  };
+
+  const fetchEnquiries = React.useCallback((pageNo, size, which, dates, order) => {
     setLoading(true);
     setLoadError('');
     // backend pages are 0-based
-    userService.getPartialBookings(pageNo - 1, size, which, dates)
+    userService.getPartialBookings(pageNo - 1, size, which, dates, order)
       .then((result) => {
         // The server is asked for the right set; anything else it still sends is dropped here.
         // Cancelled enquiries are not listed in the open view.
@@ -64,8 +77,8 @@ function BookingEnquiryTable() {
   }, []);
 
   React.useEffect(() => {
-    fetchEnquiries(page, perPage, view, dateParams);
-  }, [user?.jwt, page, perPage, view, dateParams, fetchEnquiries]);
+    fetchEnquiries(page, perPage, view, dateParams, sortRequest);
+  }, [user?.jwt, page, perPage, view, dateParams, sortRequest, fetchEnquiries]);
 
   const handleViewChange = (_e, next) => {
     if (next === view) return;
@@ -104,7 +117,7 @@ function BookingEnquiryTable() {
     }
     setResetPager((r) => !r);
     if (page !== 1) setPage(1); // the page change triggers the reload
-    else fetchEnquiries(1, perPage, view, dateParams);
+    else fetchEnquiries(1, perPage, view, dateParams, sortRequest);
   };
 
   const renderContent = () => {
@@ -112,7 +125,7 @@ function BookingEnquiryTable() {
       return (
         <div className="alert alert-danger d-flex justify-content-between align-items-center" role="alert">
           <span>{loadError}</span>
-          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchEnquiries(page, perPage, view, dateParams)}>
+          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchEnquiries(page, perPage, view, dateParams, sortRequest)}>
             Retry
           </button>
         </div>
@@ -152,6 +165,9 @@ function BookingEnquiryTable() {
           <Tab value={VIEW_CONVERTED} label="Converted to booking" />
         </Tabs>
         <DateRangeFilter value={dateFilter} onChange={handleDateFilterChange} />
+        <div style={{ marginBottom: 8 }}>
+          <SortSelect id="enquiry-sort" value={sort} onChange={handleSortChange} />
+        </div>
         {renderContent()}
       </div>
     </div>

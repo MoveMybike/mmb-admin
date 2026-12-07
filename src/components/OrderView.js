@@ -22,7 +22,7 @@ import AddEnquirypopup from './AddEnquirypopup';
 import EditBooking from './EditBooking';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
-import { PAYMENT_STATUS, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
+import { PAYMENT_STATUS, PAYMENT_MODE, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
 import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
 import CountBadge from './CountBadge';
 import { logError } from "../utils/logError";
@@ -176,6 +176,7 @@ const OrderView = ({
   const [paymentRow, setPaymentRow] = useState(null);
   const [paymentStatus, setPaymentStatus] = useState(PAYMENT_STATUS.UNPAID); // 'UN' | 'PD'
   const [paymentMode, setPaymentMode] = useState("");                         // 'ON' | 'CA' when paid
+  const [transactionId, setTransactionId] = useState("");                     // optional, online only
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [paymentError, setPaymentError] = useState("");
   const [approveSaving, setApproveSaving] = useState(false);
@@ -233,6 +234,7 @@ const OrderView = ({
     setPaymentRow(row);
     setPaymentStatus(st);
     setPaymentMode(st === PAYMENT_STATUS.PAID ? normPaymentMode(row.paymentMode) : "");
+    setTransactionId(row.paymentTransactionId ?? "");
     setPaymentError("");
   };
 
@@ -243,9 +245,11 @@ const OrderView = ({
   };
 
   const paymentModeMissing = paymentStatus === PAYMENT_STATUS.PAID && !paymentMode;
+  const isOnlinePaid = paymentStatus === PAYMENT_STATUS.PAID && paymentMode === PAYMENT_MODE.ONLINE;
   const paymentUnchanged = !!paymentRow
     && paymentStatus === normPaymentStatus(paymentRow.paymentStatus)
-    && (paymentStatus !== PAYMENT_STATUS.PAID || paymentMode === normPaymentMode(paymentRow.paymentMode));
+    && (paymentStatus !== PAYMENT_STATUS.PAID || paymentMode === normPaymentMode(paymentRow.paymentMode))
+    && (!isOnlinePaid || transactionId.trim() === (paymentRow.paymentTransactionId ?? ""));
 
   const handlePaymentSubmit = async () => {
     if (paymentSaving || !paymentRow || paymentModeMissing) return;
@@ -254,12 +258,16 @@ const OrderView = ({
     setPaymentSaving(true);
     try {
       const result = await userService.updatePayment(
-        row.id, paymentStatus, paymentStatus === PAYMENT_STATUS.PAID ? paymentMode : undefined);
+        row.id, paymentStatus, paymentStatus === PAYMENT_STATUS.PAID ? paymentMode : undefined,
+        isOnlinePaid ? transactionId : undefined);
       const patch = {
         paymentStatus: result?.paymentStatus ?? paymentStatus,
         paymentMode: result
           ? (result.paymentMode ?? null)
           : (paymentStatus === PAYMENT_STATUS.PAID ? paymentMode : null),
+        paymentTransactionId: result
+          ? (result.paymentTransactionId ?? null)
+          : (isOnlinePaid && transactionId.trim() ? transactionId.trim() : null),
       };
       if (result?.lastUpdatedBy) patch.lastUpdatedBy = result.lastUpdatedBy;
       if (result?.lastUpdateDate) patch.lastUpdateDate = result.lastUpdateDate;
@@ -700,6 +708,9 @@ const OrderView = ({
         <DetailRow label="Payment">
           <b style={{ color: isPaid(data) ? '#198754' : undefined }}>{paymentText(data)}</b>
         </DetailRow>
+        {data.paymentTransactionId && (
+          <DetailRow label="Transaction ID"><b>{data.paymentTransactionId}</b></DetailRow>
+        )}
         <DetailRow label="Channel"><b>{bookingChannelLabel(data.bookingChannel) || '-'}</b></DetailRow>
       </DetailPanel>
     )
@@ -1031,6 +1042,14 @@ const OrderView = ({
                   <Typography variant="caption" color="error">Select Online or Cash</Typography>
                 )}
               </FormControl>
+            )}
+            {isOnlinePaid && (
+              <TextField size="small" fullWidth autoComplete="off"
+                label="Transaction ID (optional)"
+                placeholder="UPI / bank reference"
+                value={transactionId}
+                inputProps={{ maxLength: 100 }}
+                onChange={(e) => { setTransactionId(e.target.value); setPaymentError(""); }} />
             )}
             {paymentError && <Alert severity="error">{paymentError}</Alert>}
           </Stack>

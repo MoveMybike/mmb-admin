@@ -12,6 +12,7 @@ const FMT = 'YYYY-MM-DD';
 
 export const DATE_PRESETS = [
   { key: 'ALL', label: 'All dates' },
+  { key: 'LAST_ONE_MONTH', label: 'Last one month' },
   { key: 'TODAY', label: 'Today' },
   { key: 'YESTERDAY', label: 'Yesterday' },
   { key: 'THIS_WEEK', label: 'This week' },
@@ -28,12 +29,20 @@ export const DATE_FIELDS = [
 
 export const EMPTY_DATE_FILTER = { preset: 'ALL', from: '', to: '', field: 'CREATED' };
 
+// What the booking / enquiry lists open with: created in the last month (worked out when called,
+// so a page left open over midnight gets today's range on its next mount).
+export const defaultDateFilter = () => ({
+  preset: 'LAST_ONE_MONTH', ...presetRange('LAST_ONE_MONTH'), field: 'CREATED',
+});
+
 const mondayOf = (d) => d.subtract((d.day() + 6) % 7, 'day').startOf('day');
 
 // { from, to } as YYYY-MM-DD strings for a preset ('' = open end).
 export const presetRange = (key, today = dayjs()) => {
   const t = today.startOf('day');
   switch (key) {
+    // One month back from today, up to today (e.g. 8 Nov – 8 Dec).
+    case 'LAST_ONE_MONTH': return { from: t.subtract(1, 'month').format(FMT), to: t.format(FMT) };
     case 'TODAY': return { from: t.format(FMT), to: t.format(FMT) };
     case 'YESTERDAY': {
       const y = t.subtract(1, 'day');

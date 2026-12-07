@@ -53,14 +53,21 @@ class UserService {
   // direction: "FROM" (bookings originating in the city) | "TO" (bookings destined for it).
   // Ignored by the backend for city-scoped roles' city, which is locked to their own.
   // dateParams: { fromDate, toDate, dateField } from DateRangeFilter's dateFilterParams(), or {}.
-  getAllBookings(page = 0, size = 50, direction = "FROM", dateParams = {}){
-    return get('getAllBooking', { page, size, direction, ...dateParams });
+  // paymentStatus: optional 'UN' (pending, incl. no status) or 'PD' (paid); filtered on the server.
+  // statuses: optional booking status codes to narrow the list to, e.g. ['DL', 'CL'].
+  // sort: optional { sortBy: 'bookingDate'|'createDate', sortDir: 'asc'|'desc' }; done on the server.
+  getAllBookings(page = 0, size = 50, direction = "FROM", dateParams = {}, paymentStatus, statuses, sort = {}){
+    const params = { page, size, direction, ...dateParams, ...sort };
+    if (paymentStatus) params.paymentStatus = paymentStatus;
+    if (statuses?.length) params.status = statuses.join(',');
+    return get('getAllBooking', params);
   }
   // view: 'open' (default) asks the server to leave out converted enquiries (status CV);
   // 'converted' asks for only those. The server filters before paging, so page counts are right;
   // the page also filters on screen as a safety net.
-  getPartialBookings(page = 0, size = 50, view = 'open', dateParams = {}){
-    const params = { page, size, ...dateParams };
+  // sort: optional { sortBy, sortDir } as for getAllBookings.
+  getPartialBookings(page = 0, size = 50, view = 'open', dateParams = {}, sort = {}){
+    const params = { page, size, ...dateParams, ...sort };
     if (view === 'converted') params.onlyConverted = true;
     else params.excludeConverted = true;
     return get('getEnq', params);
@@ -88,11 +95,15 @@ class UserService {
   // ---- Payment ----------------------------------------------------------------
   // PUT payment/{bookingId}?paymentStatus=PD&paymentMode=ON|CA  (mark paid)
   // PUT payment/{bookingId}?paymentStatus=UN                    (mark unpaid; mode is cleared)
+  // An online payment may carry an optional &transactionId=… (cleared for cash / unpaid).
   // Admin / Operator / Booking Agent only. Resolves to the updated booking.
-  updatePayment(bookingId, paymentStatus, paymentMode){
+  updatePayment(bookingId, paymentStatus, paymentMode, transactionId){
     const params = { paymentStatus };
     if (paymentStatus === 'PD' && paymentMode) {
       params.paymentMode = paymentMode;
+    }
+    if (paymentStatus === 'PD' && paymentMode === 'ON') {
+      params.transactionId = String(transactionId ?? '').trim();
     }
     return put(`payment/${encodeURIComponent(bookingId)}`, null, params);
   }
