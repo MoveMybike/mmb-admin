@@ -10,7 +10,7 @@ const loginErrorMessage = (error) => {
   if (isServiceUnavailable(error)) return SERVICE_UNAVAILABLE_MESSAGE;
   const status = error?.response?.status;
   if (status === 401 || status === 400) return "Incorrect username or password.";
-  if (status === 403) return "This account is not allowed to sign in. Contact an Admin.";
+  if (status === 403) return "You don't have access to this application.";
   if (status === 423 || status === 429) {
     return error?.response?.data?.message || "Too many attempts. Please wait a few minutes and try again.";
   }

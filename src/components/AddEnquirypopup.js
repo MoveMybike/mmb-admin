@@ -101,6 +101,8 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
   const [toast, setToast] = useState('');
   const [convertNotes, setConvertNotes] = useState([]);
   const [useQuoted, setUseQuoted] = useState(false);
+  // Add Enquiry: the price quoted to the customer; '' = use the calculated total.
+  const [enqPriceInput, setEnqPriceInput] = useState('');
 
   const isConvert = bType === 'cBooking';
   const quoted = isConvert ? quotedPriceOf(enquiry) : 0;
@@ -211,6 +213,7 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     setSaveError('');
     setConvertNotes([]);
     setUseQuoted(false);
+    setEnqPriceInput('');
   };
   const handleClose = () => {
     if (saving) return;
@@ -259,7 +262,8 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     if (!MOBILE_RE.test(trim(userDetails.senderMobileNumber))) {
       e.senderMobileNumber = 'Enter a 10-digit mobile number starting with 6, 7, 8 or 9';
     }
-    if (!EMAIL_RE.test(trim(userDetails.senderEmail))) e.senderEmail = 'Enter a valid email address';
+    const email = trim(userDetails.senderEmail);
+    if (email && !EMAIL_RE.test(email)) e.senderEmail = 'Enter a valid email address';
     if (!type) e.serviceType = 'Select the booking type';
 
     if (type?.doorPickup && trim(userDetails.fromAdress?.zipDoorpick)
@@ -270,8 +274,14 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
         && !ZIP_RE.test(trim(userDetails.toAdress.zipDoordel))) {
       e.zipDoordel = 'Zip must be 6 digits';
     }
-    if (manualPrice && !(toAmount(price.totalCharges) > 0)) {
-      e.totalCharges = 'Enter the total price for this route';
+    if (isBooking) {
+      if (manualPrice && !(toAmount(price.totalCharges) > 0)) {
+        e.totalCharges = 'Enter the total price for this route';
+      }
+    } else if (trim(enqPriceInput) !== '') {
+      if (!(toAmount(enqPriceInput) > 0)) e.enqPrice = 'Enter a price greater than 0';
+    } else if (manualPrice) {
+      e.enqPrice = 'Enter the enquiry price for this route';
     }
 
     setErrors(e);
@@ -317,9 +327,14 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
         // POST /v1/admin/addeq: the enquiry price goes in enqPrice, and the signed-in admin
         // is recorded as the creator and last updater.
         const userName = getLoggedInUserName();
+        const enqPrice = trim(enqPriceInput) !== ''
+          ? toAmount(enqPriceInput)
+          : toAmount(payload.priceDetails?.totalCharges);
         result = await userService.addEnquiry({
           ...payload,
-          enqPrice: toAmount(payload.priceDetails?.totalCharges),
+          // With no listed route price the entered enquiry price is also the total.
+          ...(manualPrice ? { priceDetails: { ...payload.priceDetails, totalCharges: enqPrice } } : {}),
+          enqPrice,
           ...(userName ? { createdBy: userName, updatedBy: userName, lastUpdatedBy: userName } : {}),
         });
         message = 'Enquiry added successfully';
@@ -424,7 +439,7 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
                 {...err('senderMobileNumber')} />
             </div>
             <div className="form-group col-md-4">
-              <TextField fullWidth variant="standard" label="Email" type="email" margin="normal" autoComplete='off'
+              <TextField fullWidth variant="standard" label="Email (optional)" type="email" margin="normal" autoComplete='off'
                 value={userDetails.senderEmail ?? ''} onChange={(e) => setField('senderEmail', e.target.value)}
                 {...err('senderEmail')} />
             </div>
@@ -474,12 +489,14 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
                       : 'This route uses an "Other" city. Enter the total price (including GST).'}
                   </Alert>
                 </div>
-                <div className="form-group col-md-4">
-                  <TextField fullWidth variant="standard" margin="normal" type="number" label="Total (incl. GST)"
-                    value={price.totalCharges ?? ''} onChange={(e) => setManualTotal(e.target.value)}
-                    InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
-                    inputProps={{ min: 0 }} {...err('totalCharges')} />
-                </div>
+                {isBooking && (
+                  <div className="form-group col-md-4">
+                    <TextField fullWidth variant="standard" margin="normal" type="number" label="Total (incl. GST)"
+                      value={price.totalCharges ?? ''} onChange={(e) => setManualTotal(e.target.value)}
+                      InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+                      inputProps={{ min: 0 }} {...err('totalCharges')} />
+                  </div>
+                )}
               </>
             ) : bothKnownCities ? (() => {
               const shown = applyQuoted ? quotedBreakdown() : price;
@@ -503,6 +520,24 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
               );
             })() : (
               <div className="col-12 text-muted mt-1">Select both cities to see the price.</div>
+            )}
+            {/* Add Enquiry: the price quoted to the customer */}
+            {!isBooking && (
+              <div className="form-group col-md-4">
+                <TextField fullWidth variant="standard" margin="normal" type="number"
+                  label={manualPrice ? 'Enquiry Price (incl. GST)' : 'Enquiry Price (optional)'}
+                  value={enqPriceInput}
+                  onChange={(e) => { setEnqPriceInput(e.target.value); clearError('enqPrice'); }}
+                  InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+                  inputProps={{ min: 0 }}
+                  {...(errors.enqPrice
+                    ? err('enqPrice')
+                    : {
+                      helperText: !manualPrice && bothKnownCities
+                        ? `Leave blank to use the calculated total (₹${formatAmount(price.totalCharges)})`
+                        : undefined,
+                    })} />
+              </div>
             )}
             {/* Convert: the price quoted in the enquiry, and the option to keep it */}
             {isConvert && (

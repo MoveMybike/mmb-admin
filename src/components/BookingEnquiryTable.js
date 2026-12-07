@@ -5,7 +5,7 @@ import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import SideNavComponent from "./SideNavComponent";
 import { useSearchParams } from "react-router-dom";
 import PartialOrderView, { FILTER_FOLLOW_UP } from "./PartialOrderView";
-import { ENQUIRY_CONVERTED } from "../constants/bookingStatus";
+import { ENQUIRY_CONVERTED, STATUS } from "../constants/bookingStatus";
 import { logError } from "../utils/logError";
 import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
 
@@ -49,8 +49,9 @@ function BookingEnquiryTable() {
     userService.getPartialBookings(pageNo - 1, size, which, dates)
       .then((result) => {
         // The server is asked for the right set; anything else it still sends is dropped here.
+        // Cancelled enquiries are not listed in the open view.
         const rows = (result?.content || []).filter((r) =>
-          (which === VIEW_CONVERTED ? isConvertedRow(r) : !isConvertedRow(r)));
+          (which === VIEW_CONVERTED ? isConvertedRow(r) : !isConvertedRow(r) && r?.enquiryStatus !== STATUS.CN));
         setBookdata(rows);
         setTotalRows(result?.totalCount || 0);
       })

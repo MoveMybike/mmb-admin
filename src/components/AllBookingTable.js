@@ -6,6 +6,7 @@ import { useSearchParams } from "react-router-dom";
 import OrderView, { FILTER_ATTENTION } from "./OrderView";
 import SideNavComponent from "./SideNavComponent";
 import { logError } from "../utils/logError";
+import { STATUS } from "../constants/bookingStatus";
 import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
 
 function AllBookingTable() {
@@ -48,7 +49,8 @@ function AllBookingTable() {
     // backend pages are 0-based
     userService.getAllBookings(pageNo - 1, size, dir, dates)
       .then((result) => {
-        let rows = result.content || [];
+        // Cancelled bookings are not listed here (they are on the status page).
+        let rows = (result.content || []).filter((r) => r?.status !== STATUS.CN);
         const added = pendingNewBooking.current;
         pendingNewBooking.current = null;
         if (added && pageNo === 1 && !rows.some((r) => r.id === added.id)) {

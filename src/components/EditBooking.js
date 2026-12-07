@@ -349,7 +349,7 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
     const e = {};
     // Validate only what is being sent, so a legacy value the user did not touch never blocks a save.
     if (payload.senderName === '') e.senderName = 'Sender name is required';
-    if (payload.senderEmail !== null && !/^\S+@\S+\.\S+$/.test(payload.senderEmail)) {
+    if (payload.senderEmail && !/^\S+@\S+\.\S+$/.test(payload.senderEmail)) {
       e.senderEmail = 'Enter a valid email address';
     }
     if (payload.senderMobileNumber !== null && !/^\d{10}$/.test(payload.senderMobileNumber)) {
