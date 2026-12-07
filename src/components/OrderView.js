@@ -23,7 +23,7 @@ import EditBooking from './EditBooking';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
 import { QRCodeSVG } from 'qrcode.react';
-import { UPI_ID, UPI_PAYEE_NAME, upiPaymentLink } from '../constants/upi';
+import { UPI_ID, UPI_PAYEE_NAME, UPI_PAYMENT_NOTE, upiPaymentLink } from '../constants/upi';
 import { PAYMENT_STATUS, PAYMENT_MODE, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
 import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
 import CountBadge from './CountBadge';
@@ -1059,7 +1059,7 @@ const OrderView = ({
                 )}
               </FormControl>
             )}
-            {/* Online, not yet paid: a UPI QR for the customer to scan, amount and track id filled in. */}
+            {/* Online, not yet paid: a UPI QR for the customer to scan, with the amount filled in. */}
             {isOnlinePaid && paymentRow && !isPaid(paymentRow) && (() => {
               const total = paymentRow.priceDetails?.totalCharges ?? paymentRow.totalCharges;
               return (
@@ -1068,7 +1068,7 @@ const OrderView = ({
                     Customer: scan to pay {rupees(total) || ''}
                   </Typography>
                   <Box sx={{ display: 'inline-block', p: 1, bgcolor: '#fff' }}>
-                    <QRCodeSVG value={upiPaymentLink({ amount: total, note: paymentRow.trackId })}
+                    <QRCodeSVG value={upiPaymentLink({ amount: total, note: UPI_PAYMENT_NOTE })}
                       size={200} level="M" includeMargin
                       title={`UPI payment to ${UPI_PAYEE_NAME}`} />
                   </Box>

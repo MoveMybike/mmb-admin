@@ -4,9 +4,12 @@
 export const UPI_ID = import.meta.env.REACT_APP_UPI_ID || '5892024650@myapgb';
 export const UPI_PAYEE_NAME = import.meta.env.REACT_APP_UPI_NAME || 'INTELIZEN INFRA AND LOGISTICS PVT LTD';
 
+// Payment message the customer sees in their UPI app (and on the statement).
+export const UPI_PAYMENT_NOTE = 'MoveMyBike';
+
 // A standard UPI payment link (NPCI "upi://pay"), read by GPay, PhonePe, Paytm, BHIM and bank apps.
 //   amount: rupees; filled in so the customer doesn't type it (omitted when not a positive number).
-//   note:   shown to the customer and on the statement, e.g. the booking's track id.
+//   note:   shown to the customer and on the statement (UPI_PAYMENT_NOTE).
 export const upiPaymentLink = ({ amount, note } = {}) => {
   const params = [
     ['pa', UPI_ID],
