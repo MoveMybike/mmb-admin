@@ -15,6 +15,7 @@
     "axios": "^1.22.0",
     "bootstrap": "^4.6.2",
     "dayjs": "^1.11.13",
+    "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-data-table-component": "^7.5.3",
     "react-dom": "^19.3.1",

@@ -22,6 +22,8 @@ import AddEnquirypopup from './AddEnquirypopup';
 import EditBooking from './EditBooking';
 import { DetailPanel, DetailRow } from './DetailRow';
 import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus } from '../constants/bookingStatus';
+import { QRCodeSVG } from 'qrcode.react';
+import { UPI_ID, UPI_PAYEE_NAME, upiPaymentLink } from '../constants/upi';
 import { PAYMENT_STATUS, PAYMENT_MODE, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
 import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
 import CountBadge from './CountBadge';
@@ -1057,6 +1059,29 @@ const OrderView = ({
                 )}
               </FormControl>
             )}
+            {/* Online, not yet paid: a UPI QR for the customer to scan, amount and track id filled in. */}
+            {isOnlinePaid && paymentRow && !isPaid(paymentRow) && (() => {
+              const total = paymentRow.priceDetails?.totalCharges ?? paymentRow.totalCharges;
+              return (
+                <Box sx={{ textAlign: 'center', border: '1px solid #e0e0e0', borderRadius: 2, p: 2 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 600, mb: 1 }}>
+                    Customer: scan to pay {rupees(total) || ''}
+                  </Typography>
+                  <Box sx={{ display: 'inline-block', p: 1, bgcolor: '#fff' }}>
+                    <QRCodeSVG value={upiPaymentLink({ amount: total, note: paymentRow.trackId })}
+                      size={200} level="M" includeMargin
+                      title={`UPI payment to ${UPI_PAYEE_NAME}`} />
+                  </Box>
+                  <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                    <strong>{UPI_ID}</strong><br />{UPI_PAYEE_NAME}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                    Any UPI app: GPay, PhonePe, Paytm, BHIM. After paying, enter the transaction ID from
+                    the customer's app below.
+                  </Typography>
+                </Box>
+              );
+            })()}
             {isOnlinePaid && (
               <TextField size="small" fullWidth autoComplete="off"
                 label="Transaction ID (optional)"
