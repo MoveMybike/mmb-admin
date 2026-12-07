@@ -574,32 +574,44 @@ const OrderView = ({
     ].filter(Boolean);
     const insurance = schemes.length ? `Yes (${schemes.join(', ')})` : 'No';
     const dateOfShipment = val(formatDate(data.bookingDate));
-    const bikeCc = val(data.bikeCC ?? data.bikeCc ?? data.vehicleCc ?? data.cc);
-    const bikeNumber = val(data.bikeNumber ?? data.vehicleNumber ?? data.bikeRegNo);
+    const bikeCc = trimStr(data.bikeCC ?? data.bikeCc ?? data.vehicleCc ?? data.cc);
+    const bikeNumber = trimStr(data.bikeNumber ?? data.vehicleNumber ?? data.bikeRegNo);
     const total = rupees(data.priceDetails?.totalCharges ?? data.totalCharges);
     const price = total ? `${total} (incl. GST)` : '';
-    const note = val(data.note ?? data.remarks ?? data.remark);
+    const email = trimStr(data.senderEmail);
+
+    // Details the booking is missing go under "Required Details" for the customer to send;
+    // Bike Condition is never recorded, so it is always asked.
+    const required = [
+      ...(email ? [] : ['Email : ']),
+      ...(bikeCc === '' ? ['Bike cc : '] : []),
+      ...(bikeNumber === '' ? ['Bike Number : '] : []),
+      'Bike Condition : Yes/No',
+    ];
 
     return [
       `Date Of Shipment : ${dateOfShipment}`,
       `Name : ${val(data.senderName)}`,
       `Mobile Number : ${val(data.senderMobileNumber)}`,
+      ...(email ? [`Email : ${email}`] : []),
       `From Location : ${val(data.fromLocation)}`,
       `To Location : ${val(data.toLocation)}`,
       `Service Type : ${getServiceType(data)} (Including Packing)`,
       `Insurance Opted : ${insurance}`,
-      `Bike cc: ${bikeCc}`,
-      `Bike Number : ${bikeNumber}`,
+      ...(bikeCc !== '' ? [`Bike cc : ${bikeCc}`] : []),
+      ...(bikeNumber !== '' ? [`Bike Number : ${bikeNumber}`] : []),
       `Price : ${price}`,
       '',
-      `Pickup Address:`,
+      'Required Details:',
+      ...required,
+      '',
+      'Pickup Address:',
       `${getFromAddress(data)}`,
       '',
-      `Delivery Address :`,
+      'Delivery Address :',
       `${getToAddress(data)}`,
       '',
-      `Note:`,
-      `${note}`,
+      'Note: Bike RC & Aadhar soft copies are required',
       '',
       'Thanks',
       'movemybike.in',

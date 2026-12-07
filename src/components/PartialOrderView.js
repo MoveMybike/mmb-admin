@@ -16,6 +16,7 @@ import AddEnquirypopup from './AddEnquirypopup';
 import { bookingTypeInfo } from '../utils/bookingPrice';
 import { DetailPanel, DetailRow } from './DetailRow';
 import ContactLinks from './ContactLinks';
+import EnquiryShareActions from './EnquiryShareActions';
 import { ENQUIRY_STATUSES, ENQUIRY_STATUS_BY_CODE, ENQUIRY_CONVERTED } from '../constants/bookingStatus';
 import { logError } from "../utils/logError";
 import { isAdmin } from "../common/roles";
@@ -322,7 +323,8 @@ const PartialOrderView = ({
     const status = ENQUIRY_STATUS_BY_CODE[data.enquiryStatus];
     const type = bookingTypeInfo(data.serviceType);
     return (
-      <DetailPanel>
+      // Header: copy / send the enquiry details to the customer.
+      <DetailPanel action={<EnquiryShareActions enquiry={data} />}>
         <DetailRow label="Status"><b>{status?.label ?? 'Unknown'}</b></DetailRow>
         {isConverted(data) && bookingTrackOf(data) && (
           <DetailRow label="Booking"><b>{bookingTrackOf(data)}</b></DetailRow>
