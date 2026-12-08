@@ -28,6 +28,7 @@ import { PAYMENT_STATUS, PAYMENT_MODE, PAYMENT_MODES, normPaymentStatus, normPay
 import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
 import CountBadge from './CountBadge';
 import { logError } from "../utils/logError";
+import { fromAddressText, toAddressText } from "../utils/address";
 
 // Once a booking reaches Booking Confirmed, the side outcomes (Postponed, No Response,
 // On Hold, Cancelled) are hidden from everyone except Admins.
@@ -488,27 +489,15 @@ const OrderView = ({
     return pickup + ' - ' + delivery;
   };
 
-  // A door address as one line from its non-blank parts; null when no street/city is on file.
-  const joinAddress = (addr, keys) => {
-    if (!addr) return null;
-    const parts = keys.map((k) => trimStr(addr[k])).filter(Boolean);
-    const [streetKey, , , cityKey] = keys;
-    if (!trimStr(addr[streetKey]) && !trimStr(addr[cityKey])) return null;
-    return parts.join(', ');
-  };
-
+  // The full door address (older bookings: joined from their parts); a label when none is on file.
   const getFromAddress = (data) => {
     if (!isDoorPickup(data)) return 'Station';
-    return joinAddress(data.fromAdress,
-      ['streetDoorpick', 'lmDoorpick', 'localityDoorpick', 'cityDoorpick', 'stateDoorpick', 'zipDoorpick'])
-      || 'Contact Customer for Pickup address';
+    return fromAddressText(data.fromAdress) || 'Contact Customer for Pickup address';
   };
 
   const getToAddress = (data) => {
     if (!isDoorDelivery(data)) return 'Station';
-    return joinAddress(data.toAdress,
-      ['streetDoordel', 'lmDoordel', 'localityDoordel', 'cityDoordel', 'stateDoordel', 'zipDoordel'])
-      || 'Contact Customer for Delivery address';
+    return toAddressText(data.toAdress) || 'Contact Customer for Delivery address';
   };
 
   // Labels returned by the address helpers when there is no real address to copy.

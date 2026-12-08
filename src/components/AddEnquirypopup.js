@@ -16,23 +16,10 @@ import { UserContext, UserDispatchContext, newBookingDefaults } from "../Context
 import { BOOKING_TYPES, bookingTypeInfo, toAmount, GST_RATE, calculateBookingPrice } from "../utils/bookingPrice";
 import { getLoggedInUserName } from "../utils/currentUser";
 import { logError } from "../utils/logError";
+import { ADDRESS_MAX } from "../utils/address";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/; // accepts .in, .co.in, .io, .com …
 const MOBILE_RE = /^[6-9]\d{9}$/;                 // Indian mobile: 10 digits starting 6–9
-const ZIP_RE = /^\d{6}$/;
-
-const PICKUP_ADDRESS_FIELDS = [
-  ["streetDoorpick", "Street"],
-  ["cityDoorpick", "City"],
-  ["stateDoorpick", "State"],
-  ["zipDoorpick", "Zip"],
-];
-const DELIVERY_ADDRESS_FIELDS = [
-  ["streetDoordel", "Street"],
-  ["cityDoordel", "City"],
-  ["stateDoordel", "State"],
-  ["zipDoordel", "Zip"],
-];
 
 const trim = (v) => (v === undefined || v === null ? '' : String(v).trim());
 const isOtherCity = (id) => id === 0;
@@ -266,14 +253,6 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     if (email && !EMAIL_RE.test(email)) e.senderEmail = 'Enter a valid email address';
     if (!type) e.serviceType = 'Select the booking type';
 
-    if (type?.doorPickup && trim(userDetails.fromAdress?.zipDoorpick)
-        && !ZIP_RE.test(trim(userDetails.fromAdress.zipDoorpick))) {
-      e.zipDoorpick = 'Zip must be 6 digits';
-    }
-    if (type?.doorDelivery && trim(userDetails.toAdress?.zipDoordel)
-        && !ZIP_RE.test(trim(userDetails.toAdress.zipDoordel))) {
-      e.zipDoordel = 'Zip must be 6 digits';
-    }
     if (isBooking) {
       if (manualPrice && !(toAmount(price.totalCharges) > 0)) {
         e.totalCharges = 'Enter the total price for this route';
@@ -300,6 +279,8 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     bikeNumber: trim(userDetails.bikeNumber) || null,
     bikeCC: trim(userDetails.bikeCC) || null,
     bookingDate: dayjs(userDetails.bookingDate).format('YYYY-MM-DD'),
+    fromAdress: { addressDoorpick: trim(userDetails.fromAdress?.addressDoorpick) },
+    toAdress: { addressDoordel: trim(userDetails.toAdress?.addressDoordel) },
     ...(applyQuoted && !manualPrice
       ? { priceDetails: { ...userDetails.priceDetails, ...quotedBreakdown() } }
       : {}),
@@ -356,23 +337,21 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
 
   const err = (key) => (errors[key] ? { error: true, helperText: errors[key] } : {});
 
-  const addressFields = (title, group, fields) => (
+  // One free-text box for the full address (street, landmark, locality, city, state, pin code).
+  const addressField = (title, group, name) => (
     <>
       <div className="col-12 mt-3"><b>{title}</b>
         <span className="text-muted" style={{ fontSize: 13 }}> (leave blank to contact the customer for it)</span>
       </div>
-      {fields.map(([name, label]) => {
-        const isZip = name.startsWith('zip');
-        return (
-          <div className="form-group col-md-3" key={name}>
-            <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
-              value={userDetails[group]?.[name] ?? ''}
-              inputProps={isZip ? { inputMode: 'numeric', maxLength: 6 } : undefined}
-              onChange={(e) => setAddress(group, name, isZip ? e.target.value.replace(/\D/g, '') : e.target.value)}
-              {...err(name)} />
-          </div>
-        );
-      })}
+      <div className="form-group col-12">
+        <TextField fullWidth multiline minRows={2} maxRows={5} variant="standard" margin="normal"
+          autoComplete="off" label="Full address"
+          placeholder="House / street, landmark, locality, city, state, pin code"
+          value={userDetails[group]?.[name] ?? ''}
+          inputProps={{ maxLength: ADDRESS_MAX }}
+          onChange={(e) => setAddress(group, name, e.target.value)}
+          {...err(name)} />
+      </div>
     </>
   );
 
@@ -475,8 +454,8 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
             </div>
 
             {/* Door addresses, only for the door legs of the chosen booking type */}
-            {type?.doorPickup ? addressFields('Pickup Address', 'fromAdress', PICKUP_ADDRESS_FIELDS) : null}
-            {type?.doorDelivery ? addressFields('Delivery Address', 'toAdress', DELIVERY_ADDRESS_FIELDS) : null}
+            {type?.doorPickup ? addressField('Pickup Address (From)', 'fromAdress', 'addressDoorpick') : null}
+            {type?.doorDelivery ? addressField('Delivery Address (To)', 'toAdress', 'addressDoordel') : null}
 
             {/* Price */}
             <div className="col-12 mt-3"><b>Price</b></div>

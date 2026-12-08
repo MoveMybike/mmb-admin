@@ -92,6 +92,7 @@ function CityDataTable({ config }) {
         [config.nameKey]: nameOf(city),
         [config.codeKey]: codeOf(city),
         status: activate ? 1 : 0,
+        displayOrder: city.displayOrder ?? null, // sent as is: the server clears a missing position
         id: city.id,
       });
       setCities((list) => (list || []).map((c) => (c.id === city.id ? { ...c, status: activate ? 1 : 0 } : c)));
@@ -110,6 +111,7 @@ function CityDataTable({ config }) {
     navigate('/prices');
   };
 
+  // In the server's order: the drop-down position, then the order cities were added.
   const all = cities || [];
   const activeCount = all.filter((c) => isActiveCity(c.status)).length;
   const q = search.trim().toLowerCase();
@@ -121,6 +123,14 @@ function CityDataTable({ config }) {
   const filtering = statusFilter !== 'all' || q !== '';
 
   const columns = [
+    {
+      name: 'Position',
+      // Unset positions sort after the numbered ones, as in the drop-down.
+      selector: (c) => (c.displayOrder == null ? Number.MAX_SAFE_INTEGER : c.displayOrder),
+      format: (c) => (c.displayOrder == null ? '-' : c.displayOrder),
+      sortable: true,
+      width: '100px',
+    },
     {
       name: 'Name',
       selector: (c) => nameOf(c),
@@ -187,6 +197,7 @@ function CityDataTable({ config }) {
 
   const handleExport = () => {
     downloadCsv(`${config.label.toLowerCase()}-cities-${dayjs().format('YYYY-MM-DD')}.csv`, rows, [
+      { header: 'Position', value: (c) => c.displayOrder ?? '' },
       { header: 'Name', value: nameOf },
       { header: 'Short Code', value: codeOf },
       { header: 'Status', value: (c) => (isActiveCity(c.status) ? 'Active' : 'Inactive') },
@@ -278,7 +289,8 @@ function CityDataTable({ config }) {
             noDataComponent={<div className="p-3">{filtering
               ? 'No cities match the filter or search.'
               : `No ${config.label} cities yet. Use Add City to add one.`}</div>}
-            defaultSortFieldId={1}
+            // No default sort: rows stay in the server's (drop-down) order. Clicking a
+            // column header still sorts by that column.
             pagination
             paginationPerPage={50}
             paginationRowsPerPageOptions={[25, 50, 100]}

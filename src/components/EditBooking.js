@@ -8,6 +8,7 @@ import userService from "../services/user.service";
 import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { ALL_BOOKING_STATUSES } from "../constants/bookingStatus";
 import { logError } from "../utils/logError";
+import { fromAddressText, toAddressText, ADDRESS_MAX } from "../utils/address";
 import "../App.css";
 
 const PICKUP_OPTIONS = { 201: "Station", 202: "Door" };
@@ -28,23 +29,9 @@ const TERMINAL_STATUSES = ['CL', 'CN', 'DL'];
 const ROUTE_STATUSES = ['OP', 'BC', 'PP'];
 const PRICE_STATUSES = ['OP', 'BC'];
 
-const FROM_ADDRESS_FIELDS = [
-  ["streetDoorpick", "Street"],
-  ["lmDoorpick", "Landmark"],
-  ["localityDoorpick", "Locality"],
-  ["cityDoorpick", "City"],
-  ["stateDoorpick", "State"],
-  ["zipDoorpick", "Zip"],
-];
-const TO_ADDRESS_FIELDS = [
-  ["streetDoordel", "Street"],
-  ["lmDoordel", "Landmark"],
-  ["localityDoordel", "Locality"],
-  ["cityDoordel", "City"],
-  ["stateDoordel", "State"],
-  ["zipDoordel", "Zip"],
-];
-const ZIP_FIELDS = ['zipDoorpick', 'zipDoordel'];
+// Each address is one free-text field holding the full address.
+const FROM_ADDRESS_KEY = 'addressDoorpick';
+const TO_ADDRESS_KEY = 'addressDoordel';
 // The charge components the user can edit. Tax and total are calculated by the server.
 const PRICE_COMPONENTS = [
   ["frieghtCharges", "Freight Charges"],
@@ -62,7 +49,7 @@ const FIELD_TAB = {
   senderName: 0, senderMobileNumber: 0, senderEmail: 0,
   fromLocation: 0, toLocation: 0, bookingDate: 0,
   bikeNumber: 1, bikeCC: 1,
-  ...Object.fromEntries([...FROM_ADDRESS_FIELDS, ...TO_ADDRESS_FIELDS].map(([k]) => [k, 2])),
+  [FROM_ADDRESS_KEY]: 2, [TO_ADDRESS_KEY]: 2,
   ...Object.fromEntries(ALL_PRICE_FIELDS.map(([k]) => [k, 3])),
 };
 
@@ -79,8 +66,9 @@ const CHANGE_LABELS = {
 // Deep-ish clone so edits don't mutate the table row until save succeeds.
 const cloneBooking = (row) => ({
   ...row,
-  fromAdress: { ...(row.fromAdress || {}) },
-  toAdress: { ...(row.toAdress || {}) },
+  // The form edits the single full-address text (built from the old parts for older bookings).
+  fromAdress: { [FROM_ADDRESS_KEY]: fromAddressText(row.fromAdress) },
+  toAdress: { [TO_ADDRESS_KEY]: toAddressText(row.toAdress) },
   // Charges missing on the booking (e.g. deliveryCharge, never set by Add Booking) start at 0.
   priceDetails: {
     ...(row.priceDetails || {}),
@@ -100,16 +88,10 @@ const norm = (v) => (v === undefined || v === null ? '' : String(v).trim());
 const changed = (current, original) =>
   norm(current) === norm(original) ? null : norm(current);
 
-// Changed sub-fields of an address group; null when nothing in the group changed.
-const changedGroup = (current, original, defs) => {
-  const cur = current || {};
-  const orig = original || {};
-  const out = {};
-  defs.forEach(([k]) => {
-    const v = changed(cur[k], orig[k]);
-    if (v !== null) out[k] = v;
-  });
-  return Object.keys(out).length ? out : null;
+// The address object to send ({ [key]: text }); null when the address did not change.
+const changedAddress = (current, original, key) => {
+  const v = changed(current, original);
+  return v === null ? null : { [key]: v };
 };
 
 const statusLabel = (code) => ALL_BOOKING_STATUSES.find((s) => s.code === code)?.label ?? code;
@@ -130,15 +112,13 @@ const findCityId = (cities, name) => {
 
 const priceNumber = (form, key) => Number(norm(form.priceDetails?.[key])) || 0;
 
-// A door pickup with no street and city on file means the customer still has to be contacted for it.
+// A door pickup with no address on file means the customer still has to be contacted for it.
 const initialContactCustomer = (row) =>
-  Number(row.pickupType) === DOOR_PICKUP
-  && !(norm(row.fromAdress?.streetDoorpick) && norm(row.fromAdress?.cityDoorpick));
+  Number(row.pickupType) === DOOR_PICKUP && !fromAddressText(row.fromAdress);
 
-// Same rule for the delivery side: a door delivery with no street and city on file.
+// Same rule for the delivery side: a door delivery with no address on file.
 const initialContactCustomerDelivery = (row) =>
-  Number(row.deliveryType) === DOOR_DELIVERY
-  && !(norm(row.toAdress?.streetDoordel) && norm(row.toAdress?.cityDoordel));
+  Number(row.deliveryType) === DOOR_DELIVERY && !toAddressText(row.toAdress);
 
 // Builds the BookingEditRequest body (only what changed) plus a summary of the changes.
 const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery }) => {
@@ -170,9 +150,9 @@ const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery }) =
     reason: changed(form.reason, row.reason),
     // Address edits only count for a door service whose address is not left to the customer.
     fromAdress: isDoorPickup && !contactCustomer
-      ? changedGroup(form.fromAdress, row.fromAdress, FROM_ADDRESS_FIELDS) : null,
+      ? changedAddress(form.fromAdress?.[FROM_ADDRESS_KEY], fromAddressText(row.fromAdress), FROM_ADDRESS_KEY) : null,
     toAdress: isDoorDelivery && !contactCustomerDelivery
-      ? changedGroup(form.toAdress, row.toAdress, TO_ADDRESS_FIELDS) : null,
+      ? changedAddress(form.toAdress?.[TO_ADDRESS_KEY], toAddressText(row.toAdress), TO_ADDRESS_KEY) : null,
     priceDetails: null,
   };
 
@@ -365,19 +345,13 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
     else if (payload.bookingDate !== null && payload.bookingDate < today) {
       e.bookingDate = 'Booking date must be today or a later date';
     }
-    if (payload.doorPickup === true && !contactCustomer) {
-      if (!norm(form.fromAdress?.streetDoorpick)) e.streetDoorpick = 'Required for door pickup';
-      if (!norm(form.fromAdress?.cityDoorpick)) e.cityDoorpick = 'Required for door pickup';
+    // A door service must have a full address unless the customer is to be contacted for it.
+    if (isDoorPickup && !contactCustomer && !norm(form.fromAdress?.[FROM_ADDRESS_KEY])) {
+      e[FROM_ADDRESS_KEY] = 'Enter the full pickup address, or turn on "Contact customer"';
     }
-    if (payload.doorDelivery === true && !contactCustomerDelivery) {
-      if (!norm(form.toAdress?.streetDoordel)) e.streetDoordel = 'Required for door delivery';
-      if (!norm(form.toAdress?.cityDoordel)) e.cityDoordel = 'Required for door delivery';
+    if (isDoorDelivery && !contactCustomerDelivery && !norm(form.toAdress?.[TO_ADDRESS_KEY])) {
+      e[TO_ADDRESS_KEY] = 'Enter the full delivery address, or turn on "Contact customer"';
     }
-    [payload.fromAdress, payload.toAdress].forEach((group) => {
-      ZIP_FIELDS.forEach((k) => {
-        if (group && group[k] && !/^\d{6}$/.test(group[k])) e[k] = 'Zip must be 6 digits';
-      });
-    });
     if (payload.priceDetails) {
       ALL_PRICE_FIELDS.forEach(([k, label]) => {
         if (!/^\d+$/.test(norm(form.priceDetails?.[k]))) e[k] = `${label} must be a whole number of zero or more`;
@@ -406,8 +380,9 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
     });
     if (payload.doorPickup !== null) patch.pickupType = Number(form.pickupType);
     if (payload.doorDelivery !== null) patch.deliveryType = Number(form.deliveryType);
-    if (payload.fromAdress) patch.fromAdress = { ...(row.fromAdress || {}), ...payload.fromAdress };
-    if (payload.toAdress) patch.toAdress = { ...(row.toAdress || {}), ...payload.toAdress };
+    // The server drops the old address parts when the full address is saved, so the row does too.
+    if (payload.fromAdress) patch.fromAdress = { ...payload.fromAdress };
+    if (payload.toAdress) patch.toAdress = { ...payload.toAdress };
     if (payload.priceDetails) patch.priceDetails = { ...(row.priceDetails || {}), ...payload.priceDetails };
 
     const server = updated?.booking
@@ -498,7 +473,7 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
     </div>
   );
 
-  const addressSection = (title, defs, group, isDoor, contact, setContact, kind) => (
+  const addressSection = (title, name, group, isDoor, contact, setContact, kind) => (
     <>
       <h6 className="mt-3"><b>{title}</b></h6>
       {!isDoor ? (
@@ -512,24 +487,18 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
               label={`Contact customer for the ${kind} address`} />
             {contact && (
               <div className="text-muted" style={{ fontSize: 13 }}>
-                The customer will be contacted for the address; the fields below are not saved.
+                The customer will be contacted for the address; the address below is not saved.
               </div>
             )}
           </div>
-          <div className="row">
-            {defs.map(([name, label]) => {
-              const isZip = ZIP_FIELDS.includes(name);
-              return (
-                <div className="form-group col-md-4" key={name}>
-                  <TextField fullWidth variant="standard" margin="normal" autoComplete="off" label={label}
-                    value={form[group]?.[name] ?? ''} disabled={!canEditRoute || contact}
-                    inputProps={isZip ? { inputMode: 'numeric', maxLength: 6 } : undefined}
-                    onChange={(e) => setNested(group, name,
-                      isZip ? e.target.value.replace(/\D/g, '') : e.target.value)}
-                    {...fieldError(name)} />
-                </div>
-              );
-            })}
+          <div className="form-group">
+            <TextField fullWidth multiline minRows={2} maxRows={5} variant="standard" margin="normal"
+              autoComplete="off" label="Full address"
+              placeholder="House / street, landmark, locality, city, state, pin code"
+              value={form[group]?.[name] ?? ''} disabled={!canEditRoute || contact}
+              inputProps={{ maxLength: ADDRESS_MAX }}
+              onChange={(e) => setNested(group, name, e.target.value)}
+              {...fieldError(name)} />
           </div>
         </>
       )}
@@ -671,9 +640,9 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
           {/* Tab 3 - Address Details */}
           <TabPanel value={tab} index={2}>
             <div className="col-12">
-              {addressSection('Pickup Address', FROM_ADDRESS_FIELDS, 'fromAdress',
+              {addressSection('Pickup Address (From)', FROM_ADDRESS_KEY, 'fromAdress',
                 isDoorPickup, contactCustomer, setContactCustomer, 'pickup')}
-              {addressSection('Delivery Address', TO_ADDRESS_FIELDS, 'toAdress',
+              {addressSection('Delivery Address (To)', TO_ADDRESS_KEY, 'toAdress',
                 isDoorDelivery, contactCustomerDelivery, setContactCustomerDelivery, 'delivery')}
             </div>
           </TabPanel>

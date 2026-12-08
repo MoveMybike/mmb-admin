@@ -36,6 +36,7 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [active, setActive] = useState(true);
+  const [position, setPosition] = useState('');
   const [errors, setErrors] = useState({});
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -43,12 +44,14 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
   const originalName = isEdit ? (city[config.nameKey] ?? '') : '';
   const originalCode = isEdit ? (city[config.codeKey] ?? '') : '';
   const originalActive = isEdit ? isActiveCity(city.status) : true;
+  const originalPosition = isEdit && city.displayOrder != null ? String(city.displayOrder) : '';
 
   // Fill the form from the city every time the dialog opens (so a cancelled edit never comes back).
   const handleOpen = () => {
     setName(originalName);
     setCode(String(originalCode).toUpperCase());
     setActive(originalActive);
+    setPosition(originalPosition);
     setErrors({});
     setSaveError('');
     setOpen(true);
@@ -62,7 +65,8 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
   const tidyName = tidyCityName(name);
   const trimmedCode = code.trim();
   const unchanged = isEdit && tidyName === tidyCityName(originalName)
-    && trimmedCode === String(originalCode).trim().toUpperCase() && active === originalActive;
+    && trimmedCode === String(originalCode).trim().toUpperCase() && active === originalActive
+    && position.trim() === originalPosition;
   const deactivating = isEdit && originalActive && !active;
 
   const validate = () => {
@@ -79,6 +83,7 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
       const owner = others.find((c) => sameText(c[config.codeKey], trimmedCode));
       e.code = `${trimmedCode} is already used by ${owner?.[config.nameKey] || 'another city'}`;
     }
+    if (position.trim() !== '' && !(Number(position) >= 1)) e.position = 'Enter 1 or more, or leave blank';
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -91,6 +96,8 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
       [config.nameKey]: tidyName,
       [config.codeKey]: trimmedCode,
       status: active ? 1 : 0,
+      // Drop-down position (1 = first); blank = not set, shown after the numbered cities.
+      displayOrder: position.trim() === '' ? null : Number(position),
       ...(isEdit ? { id: city.id } : {}),
     };
     try {
@@ -129,6 +136,16 @@ const CityDialog = ({ config, city, existing = [], onSaved, renderTrigger }) => 
                   setErrors((x) => ({ ...x, code: '' }));
                 }}
                 error={!!errors.code} helperText={errors.code || 'e.g. BLR'} />
+            </div>
+            <div className="form-group col-md-7">
+              <TextField fullWidth variant="standard" label="Drop-down position" margin="normal" autoComplete="off"
+                value={position} inputProps={{ inputMode: 'numeric', maxLength: 4 }}
+                onChange={(e) => {
+                  setPosition(e.target.value.replace(/\D/g, ''));
+                  setErrors((x) => ({ ...x, position: '' }));
+                }}
+                error={!!errors.position}
+                helperText={errors.position || '1 = first in the city list. Blank = after the numbered cities.'} />
             </div>
             <div className="form-group col-12">
               <FormControlLabel

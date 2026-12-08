@@ -21,17 +21,12 @@ const newBookingDefaults = () => ({
   senderEmail: "",
   bikeNumber: "",
   bikeCC: "",
+  // The full address as one free-text field (street, landmark, locality, city, state, pin code).
   toAdress: {
-    streetDoordel: "",
-    cityDoordel: "",
-    stateDoordel: "",
-    zipDoordel: "",
+    addressDoordel: "",
   },
   fromAdress: {
-    streetDoorpick: "",
-    cityDoorpick: "",
-    stateDoorpick: "",
-    zipDoorpick: "",
+    addressDoorpick: "",
   },
   assureScheme: "N",
   priceDetails: {
