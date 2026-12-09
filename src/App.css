@@ -57,7 +57,8 @@ label {
   display: block;
   background-color: #b02a37;
   border-radius: 2px;
-  height: 300px;
+  /* Grows with the number of links (admins have the most); never shorter than before. */
+  min-height: 300px;
   width: 100%;
 }
 h6{
@@ -192,10 +193,17 @@ body{
   padding: 0;
 }
 @media only screen and (max-width: 768px) {
+  /* One row of links that scrolls sideways when they don't fit (the page itself hides
+     horizontal overflow, so without this the last links, e.g. Login Activity, were cut off). */
   .sideNav{
     display: flex;
-    height: 50px;
     flex-direction: row;
+    min-height: 50px;
+    height: auto;
+    overflow-x: auto;
+    position: relative; /* link positions are measured from here (SideNavComponent) */
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
   }
   .collapse{
     display: block!important;
@@ -204,13 +212,23 @@ body{
     display: none;
   }
   #main-nav{
-    height: 75px;
+    min-height: 75px;
+    height: auto;
   }
   .sideNav .nav-item{
     display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
   }
   .sideNav .nav-item .nav-link{
     margin-right: 15px;
+    white-space: nowrap; /* "Login Activity" stays on one line */
+    flex-shrink: 0;
+  }
+  /* The open page's link: underlined, so it is easy to spot after scrolling. */
+  .sideNav .nav-item .nav-link.active{
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
   .navbar-brand{
     margin: 0;

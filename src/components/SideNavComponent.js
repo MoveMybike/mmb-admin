@@ -22,6 +22,15 @@ export class SideNavComponent extends Component {
       isOpen: false,
     };
   }
+  // Mobile: the links are one row that scrolls sideways; bring the open page's link into view
+  // (e.g. Login Activity, at the end of the row). Scrolls only the menu row, not the page.
+  componentDidMount() {
+    const row = document.querySelector("#main-nav .sideNav");
+    const active = row && row.querySelector(".nav-link.active");
+    if (row && active && row.scrollWidth > row.clientWidth) {
+      row.scrollLeft = active.offsetLeft - (row.clientWidth - active.offsetWidth) / 2;
+    }
+  }
   toggle() {
     this.setState({
       isOpen: !this.state.isOpen,
