@@ -1,7 +1,9 @@
 import React, { Component } from "react";
 import { Nav, Navbar, NavbarToggler, Collapse, NavItem } from "reactstrap";
 import { NavLink } from "react-router-dom";
-import { readStoredRoles, canSeeEnquiries, canSeeMasterData, canManageUsers } from "../common/roles";
+import {
+  readStoredRoles, canSeeEnquiries, canSeeMasterData, canManageUsers, canManageAgents, canSeeCommission,
+} from "../common/roles";
 
 // `end` so "/" (Dashboard) is only highlighted on the dashboard itself, not on every page.
 const renderLink = ({ to, label }) => (
@@ -47,6 +49,8 @@ export class SideNavComponent extends Component {
       canSeeMasterData(roles) && { to: "/fromCities", label: "From City" },
       canSeeMasterData(roles) && { to: "/toCities", label: "To City" },
       canSeeMasterData(roles) && { to: "/prices", label: "Price" },
+      canManageAgents(roles) && { to: "/agents", label: "Booking Agents" },
+      canSeeCommission(roles) && { to: "/commission", label: "Commission" },
       canManageUsers(roles) && { to: "/users", label: "User Management" },
       canManageUsers(roles) && { to: "/login-activity", label: "Login Activity" },
     ].filter(Boolean);

@@ -25,9 +25,22 @@ export const isOperatorOnly = (roles = readStoredRoles()) =>
 
 // Page access (screen side; the backend still enforces its own rules).
 export const canSeeEnquiries = (roles = readStoredRoles()) => !isCityManagerOnly(roles);
+// From City, To City, Price: not for City Managers, Operators or Booking Agents (Admin only in practice).
 export const canSeeMasterData = (roles = readStoredRoles()) =>
-  !isCityManagerOnly(roles) && !isOperatorOnly(roles); // From City, To City, Price
+  !isCityManagerOnly(roles) && !isOperatorOnly(roles) && !isAgentOnly(roles);
 export const canManageUsers = (roles = readStoredRoles()) => isAdmin(roles);
+
+// Booking agents (vendors): Admin manages them and pays commission. Admin / Operator pick a vendor on
+// a booking and see every vendor's commission; an agent login sees its own vendor's commission.
+export const canManageAgents = (roles = readStoredRoles()) => isAdmin(roles);
+export const isAdminOrOperator = (roles = readStoredRoles()) => has(roles, 'ROLE_ADMIN', 'ROLE_OPERATOR');
+export const isAgentOnly = (roles = readStoredRoles()) =>
+  has(roles, 'ROLE_BOOKING_AGENT') && !has(roles, 'ROLE_ADMIN', 'ROLE_OPERATOR');
+// Same rule as the backend (CurrentUser.isVendorScoped): an agent login without Admin / Operator /
+// City Manager sees only its own vendor's bookings and enquiries.
+export const isVendorScopedAgent = (roles = readStoredRoles()) =>
+  isAgentOnly(roles) && !has(roles, 'ROLE_CITY_MANAGER');
+export const canSeeCommission =(roles = readStoredRoles()) => isAdminOrOperator(roles) || isAgentOnly(roles);
 
 const ROLE_LABELS = {
   ROLE_ADMIN: 'Admin',

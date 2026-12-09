@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
   Dialog, DialogActions, DialogContent, DialogTitle, Button, Select, MenuItem, TextField,
   InputLabel, FormControl, FormHelperText, FormControlLabel, Switch, Alert, Snackbar,
@@ -17,6 +17,8 @@ import { BOOKING_TYPES, bookingTypeInfo, toAmount, GST_RATE, calculateBookingPri
 import { getLoggedInUserName } from "../utils/currentUser";
 import { logError } from "../utils/logError";
 import { ADDRESS_MAX } from "../utils/address";
+import { isAdminOrOperator, isAgentOnly, readStoredUser } from "../common/roles";
+import { loadAgentsOnce } from "./AgentFilterSelect";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/; // accepts .in, .co.in, .io, .com …
 const MOBILE_RE = /^[6-9]\d{9}$/;                 // Indian mobile: 10 digits starting 6–9
@@ -41,11 +43,15 @@ const bookingFromEnquiry = (enquiry, fromCities, toCities) => {
   const notes = [];
   const from = findCity(fromCities, enquiry.fromCity);
   const to = findCity(toCities, enquiry.toCity);
-  const cityFields = (city, name, idKey, locKey, codeKey, label) => {
+  // The "Other" city's short code (e.g. OTH): the server builds the track id from the first two
+  // letters of each city's code, so a blank code would make the conversion fail.
+  const otherCode = (cities) => trim((cities || []).find((c) => isOtherCity(c.id))?.shortcode) || 'OTH';
+  const cityFields = (city, name, idKey, locKey, codeKey, label, cities) => {
     if (city) return { [idKey]: city.id, [locKey]: city.location, [codeKey]: city.shortcode };
     if (!trim(name)) return {};
-    notes.push(`${label} city "${trim(name)}" is not in the city list: it is set as "Other" and the total must be entered.`);
-    return { [idKey]: 0, [locKey]: trim(name), [codeKey]: ' ' };
+    notes.push(`${label} city "${trim(name)}" is not in the ${label} City list, so it is kept as an "Other" city.`
+      + ' There is no listed price for this route: check the total (incl. GST) below before saving.');
+    return { [idKey]: 0, [locKey]: trim(name), [codeKey]: otherCode(cities) };
   };
 
   const d = dayjs(enquiry.bookingDate);
@@ -62,8 +68,8 @@ const bookingFromEnquiry = (enquiry, fromCities, toCities) => {
       senderName: trim(enquiry.senderName),
       senderMobileNumber: trim(enquiry.senderMobileNumber).replace(/\D/g, '').slice(-10),
       senderEmail: trim(enquiry.senderEmail),
-      ...cityFields(from, enquiry.fromCity, 'fromCityId', 'fromLocation', 'fromCityShortCode', 'From'),
-      ...cityFields(to, enquiry.toCity, 'toCityId', 'toLocation', 'toCityShortcode', 'To'),
+      ...cityFields(from, enquiry.fromCity, 'fromCityId', 'fromLocation', 'fromCityShortCode', 'From', fromCities),
+      ...cityFields(to, enquiry.toCity, 'toCityId', 'toLocation', 'toCityShortcode', 'To', toCities),
       bookingDate,
       serviceType: bookingTypeInfo(enquiry.serviceType) ? String(enquiry.serviceType) : '',
       // With an "Other" city the total is typed in: start from the quoted price.
@@ -88,6 +94,9 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
   const [toast, setToast] = useState('');
   const [convertNotes, setConvertNotes] = useState([]);
   const [useQuoted, setUseQuoted] = useState(false);
+  // Add Booking / Convert: the admin may type a different total (incl. GST) than the calculated one.
+  const [customTotalOn, setCustomTotalOn] = useState(false);
+  const [customTotal, setCustomTotal] = useState('');
   // Add Enquiry: the price quoted to the customer; '' = use the calculated total.
   const [enqPriceInput, setEnqPriceInput] = useState('');
 
@@ -149,6 +158,29 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     userDetails.fromCityId, userDetails.toCityId]);
 
   const isBooking = bType === 'booking' || bType === 'cBooking';
+  // A booking agent books only from the city set on its login: the From list shows just that city,
+  // pre-selected (no "Other").
+  const agentCityId = isAgentOnly() ? readStoredUser()?.fromCityId ?? null : null;
+  const fromOptions = useMemo(
+    () => (agentCityId == null ? fdata : (fdata || []).filter((c) => c.id === agentCityId)),
+    [fdata, agentCityId]);
+  useEffect(() => {
+    if (!open || agentCityId == null) return;
+    const city = (fdata || []).find((c) => c.id === agentCityId);
+    if (!city || userDetails.fromCityId === city.id) return;
+    setUserDetails((prev) => ({
+      ...prev, fromCityId: city.id, fromLocation: city.location, fromCityShortCode: city.shortcode,
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, agentCityId, fdata, userDetails.fromCityId]);
+
+  // Booking agent dropdown: Admin / Operator only, loaded when a booking form opens.
+  const canPickAgent = isAdminOrOperator();
+  const [agents, setAgents] = useState([]);
+  useEffect(() => {
+    if (!open || !isBooking || !canPickAgent) return;
+    loadAgentsOnce().then(setAgents);
+  }, [open, isBooking, canPickAgent]);
   const type = bookingTypeInfo(userDetails.serviceType);
   const price = userDetails.priceDetails || {};
   const fromOther = isOtherCity(userDetails.fromCityId);
@@ -201,25 +233,40 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     setConvertNotes([]);
     setUseQuoted(false);
     setEnqPriceInput('');
+    setCustomTotalOn(false);
+    setCustomTotal('');
   };
   const handleClose = () => {
     if (saving) return;
     closeDialog();
   };
 
-  // Convert with "use enquiry price": the quoted total is kept and split back into GST and
-  // freight (service charge unchanged), so the saved breakdown still adds up to the total.
-  const quotedBreakdown = () => {
-    const taxamt = round2(quoted - quoted / (1 + GST_RATE));
+  // A chosen total (incl. GST) split back into freight + door service + GST, the way the server
+  // calculates it: freight is whole rupees, GST is 18% of (freight + door service) to the paisa, and
+  // the total is rounded to the rupee. So the total shown here is the one the server saves (it can be
+  // up to ₹1 off what was typed).
+  const breakdownForTotal = (total) => {
     const serviceCharge = toAmount(userDetails.priceDetails?.serviceCharge);
+    const frieghtCharges = Math.max(0, Math.round(toAmount(total) / (1 + GST_RATE)) - serviceCharge);
+    const taxamt = round2((frieghtCharges + serviceCharge) * GST_RATE);
     return {
-      frieghtCharges: Math.max(0, round2(quoted - taxamt - serviceCharge)),
+      frieghtCharges,
       serviceCharge,
       taxamt,
-      totalCharges: quoted,
+      totalCharges: Math.round(frieghtCharges + serviceCharge + taxamt),
     };
   };
+  // Convert with "use enquiry price": the quoted total is kept (service charge unchanged).
+  const quotedBreakdown = () => breakdownForTotal(quoted);
   const applyQuoted = isConvert && useQuoted && quoted > 0;
+
+  // "Change total price" (Add Booking, Convert and Add Enquiry): a total typed by hand overrides the
+  // calculated (or enquiry) price. For an enquiry it becomes the enquiry price.
+  const applyCustomTotal = customTotalOn && trim(customTotal) !== '';
+  // The lowest total possible: freight 0, only the door service charges and their GST.
+  const minCustomTotal = Math.round(toAmount(userDetails.priceDetails?.serviceCharge) * (1 + GST_RATE));
+  const overrideBreakdown = () => (applyCustomTotal ? breakdownForTotal(customTotal)
+    : applyQuoted ? quotedBreakdown() : null);
 
   const validate = () => {
     const e = {};
@@ -263,6 +310,15 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
       e.enqPrice = 'Enter the enquiry price for this route';
     }
 
+    // "Change total price" (booking and enquiry alike).
+    if (!manualPrice && bothKnownCities && customTotalOn) {
+      if (trim(customTotal) === '' || !(toAmount(customTotal) > 0)) {
+        e.customTotal = 'Enter the total price (incl. GST)';
+      } else if (toAmount(customTotal) < minCustomTotal) {
+        e.customTotal = `At least ₹${formatAmount(minCustomTotal)} (the door service charges with GST)`;
+      }
+    }
+
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -281,8 +337,8 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
     bookingDate: dayjs(userDetails.bookingDate).format('YYYY-MM-DD'),
     fromAdress: { addressDoorpick: trim(userDetails.fromAdress?.addressDoorpick) },
     toAdress: { addressDoordel: trim(userDetails.toAdress?.addressDoordel) },
-    ...(applyQuoted && !manualPrice
-      ? { priceDetails: { ...userDetails.priceDetails, ...quotedBreakdown() } }
+    ...(overrideBreakdown() && !manualPrice
+      ? { priceDetails: { ...userDetails.priceDetails, ...overrideBreakdown() } }
       : {}),
   });
 
@@ -308,9 +364,13 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
         // POST /v1/admin/addeq: the enquiry price goes in enqPrice, and the signed-in admin
         // is recorded as the creator and last updater.
         const userName = getLoggedInUserName();
+        // The typed price (no listed route price), else a changed total, else the calculated total.
+        // An enquiry is not recalculated by the server, so a changed total is kept exactly (whole rupees).
         const enqPrice = trim(enqPriceInput) !== ''
           ? toAmount(enqPriceInput)
-          : toAmount(payload.priceDetails?.totalCharges);
+          : applyCustomTotal && !manualPrice
+            ? Math.round(toAmount(customTotal))
+            : toAmount(payload.priceDetails?.totalCharges);
         result = await userService.addEnquiry({
           ...payload,
           // With no listed route price the entered enquiry price is also the total.
@@ -364,12 +424,12 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
         </DialogTitle>
         <DialogContent className='mt-2'>
           {convertNotes.map((n) => (
-            <Alert key={n} severity="warning" sx={{ mb: 1 }}>{n}</Alert>
+            <Alert key={n} severity="info" sx={{ mb: 1 }}>{n}</Alert>
           ))}
           <div className="row">
             {/* Route and date */}
             <div className="form-group col-md-4">
-              <CustomSelect options={fdata} fieldtype="fromCityId" value1="fromLocation" sh="fromCityShortCode"
+              <CustomSelect options={fromOptions} fieldtype="fromCityId" value1="fromLocation" sh="fromCityShortCode"
                 error={errors.fromLocation} onPicked={() => clearError('fromLocation', 'toLocation')} />
             </div>
             <div className="form-group col-md-4">
@@ -444,6 +504,21 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
                 {errors.serviceType ? <FormHelperText>{errors.serviceType}</FormHelperText> : null}
               </FormControl>
             </div>
+            {/* Booking agent (vendor): Admin / Operator pick one; an agent login's bookings are always
+                assigned to its own vendor by the server. Blank = no agent (Offline). */}
+            {isBooking && canPickAgent && (
+              <div className="form-group col-md-4">
+                <TextField select fullWidth variant="standard" margin="normal" label="Booking Agent (optional)"
+                  value={userDetails.bookingAgentId ?? ''}
+                  onChange={(e) => setField('bookingAgentId', e.target.value === '' ? null : e.target.value)}
+                  helperText="Commission is added for the agent's bookings">
+                  <MenuItem value="">None (Offline)</MenuItem>
+                  {agents.filter((a) => a.status !== 'N').map((a) => (
+                    <MenuItem key={a.id} value={a.id}>{a.shortCode} - {a.name}</MenuItem>
+                  ))}
+                </TextField>
+              </div>
+            )}
             <div className="col-12 d-flex" style={{ gap: 16 }}>
               <FormControlLabel label="Damage Scheme" control={
                 <Switch checked={userDetails.damageScheme === 'Y'}
@@ -478,44 +553,83 @@ const AddEnquirypopup = ({ fdata, tdata, bType, onAdded, enquiry, open: openProp
                 )}
               </>
             ) : bothKnownCities ? (() => {
-              const shown = applyQuoted ? quotedBreakdown() : price;
+              const custom = applyCustomTotal && toAmount(customTotal) >= minCustomTotal;
+              // An enquiry keeps the typed price exactly; a booking is saved as the server calculates it.
+              const shown = custom
+                ? (isBooking ? breakdownForTotal(customTotal)
+                  : { ...breakdownForTotal(customTotal), totalCharges: Math.round(toAmount(customTotal)) })
+                : applyQuoted ? quotedBreakdown() : price;
+              const typedDiffers = custom && isBooking && Math.round(toAmount(customTotal)) !== shown.totalCharges;
               return (
-                <div className="col-md-6">
-                  <table className="table table-sm mt-2 mb-0">
-                    <tbody>
-                      <tr><td>Freight</td><td className="text-right">₹{formatAmount(shown.frieghtCharges)}</td></tr>
-                      <tr>
-                        <td>Door service {type ? `(${type.label})` : ''}</td>
-                        <td className="text-right">₹{formatAmount(shown.serviceCharge)}</td>
-                      </tr>
-                      <tr><td>GST ({GST_RATE * 100}%)</td><td className="text-right">₹{formatAmount(shown.taxamt)}</td></tr>
-                      <tr>
-                        <td><b>Total{applyQuoted ? ' (enquiry price)' : ''}</b></td>
-                        <td className="text-right"><b>₹{formatAmount(shown.totalCharges)}</b></td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <>
+                  <div className="col-md-6">
+                    <table className="table table-sm mt-2 mb-0">
+                      <tbody>
+                        <tr><td>Freight</td><td className="text-right">₹{formatAmount(shown.frieghtCharges)}</td></tr>
+                        <tr>
+                          <td>Door service {type ? `(${type.label})` : ''}</td>
+                          <td className="text-right">₹{formatAmount(shown.serviceCharge)}</td>
+                        </tr>
+                        <tr><td>GST ({GST_RATE * 100}%)</td><td className="text-right">₹{formatAmount(shown.taxamt)}</td></tr>
+                        <tr>
+                          <td><b>Total{custom ? ' (changed)' : applyQuoted ? ' (enquiry price)' : ''}</b></td>
+                          <td className="text-right"><b>₹{formatAmount(shown.totalCharges)}</b></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    {custom && (
+                      <div className="text-muted" style={{ fontSize: 12 }}>
+                        Calculated price was ₹{formatAmount(price.totalCharges)}. Freight is adjusted to match the new total.
+                        {typedDiffers ? ` Saved as ₹${formatAmount(shown.totalCharges)} (freight is in whole rupees).` : ''}
+                      </div>
+                    )}
+                  </div>
+                  {/* Add Booking / Convert / Add Enquiry: type a different total (incl. GST). */}
+                  {(
+                    <div className="col-md-6">
+                      <FormControlLabel sx={{ mt: 1 }}
+                        control={<Switch checked={customTotalOn} onChange={(e) => {
+                          const on = e.target.checked;
+                          setCustomTotalOn(on);
+                          // Start from the price currently shown, so the admin only adjusts it.
+                          if (on && trim(customTotal) === '') {
+                            setCustomTotal(String(Math.round(toAmount((applyQuoted ? quotedBreakdown() : price).totalCharges))));
+                          }
+                          clearError('customTotal');
+                        }} />}
+                        label="Change total price" />
+                      {customTotalOn && (
+                        <TextField fullWidth variant="standard" margin="dense" type="number" label="Total (incl. GST)"
+                          value={customTotal} autoFocus
+                          onChange={(e) => { setCustomTotal(e.target.value); clearError('customTotal'); }}
+                          InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
+                          inputProps={{ min: minCustomTotal, step: 1 }}
+                          {...(errors.customTotal
+                            ? err('customTotal')
+                            : {
+                              helperText: isBooking
+                                ? 'The new total the customer pays, including GST'
+                                : 'The price quoted to the customer, including GST (saved as the enquiry price)',
+                            })} />
+                      )}
+                    </div>
+                  )}
+                </>
               );
             })() : (
               <div className="col-12 text-muted mt-1">Select both cities to see the price.</div>
             )}
-            {/* Add Enquiry: the price quoted to the customer */}
-            {!isBooking && (
+            {/* Add Enquiry on a route with no listed price: the price must be typed in. (With a listed
+                price, "Change total price" above sets a different enquiry price.) */}
+            {!isBooking && manualPrice && (
               <div className="form-group col-md-4">
                 <TextField fullWidth variant="standard" margin="normal" type="number"
-                  label={manualPrice ? 'Enquiry Price (incl. GST)' : 'Enquiry Price (optional)'}
+                  label="Enquiry Price (incl. GST)"
                   value={enqPriceInput}
                   onChange={(e) => { setEnqPriceInput(e.target.value); clearError('enqPrice'); }}
                   InputProps={{ startAdornment: <InputAdornment position="start">₹</InputAdornment> }}
                   inputProps={{ min: 0 }}
-                  {...(errors.enqPrice
-                    ? err('enqPrice')
-                    : {
-                      helperText: !manualPrice && bothKnownCities
-                        ? `Leave blank to use the calculated total (₹${formatAmount(price.totalCharges)})`
-                        : undefined,
-                    })} />
+                  {...err('enqPrice')} />
               </div>
             )}
             {/* Convert: the price quoted in the enquiry, and the option to keep it */}

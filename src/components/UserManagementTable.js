@@ -42,6 +42,14 @@ function UserManagementTable() {
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState(null);
   const [toast, setToast] = useState("");
+  // Vendor id -> short code, for the Vendor column of Booking Agent logins.
+  const [agentCodes, setAgentCodes] = useState({});
+
+  useEffect(() => {
+    userService.getAgents()
+      .then((list) => setAgentCodes(Object.fromEntries((list || []).map((a) => [a.id, a.shortCode]))))
+      .catch((err) => logError("Failed to load booking agents", err));
+  }, []);
 
   const loadUsers = useCallback((pageNo, size, status) => {
     setLoading(true);
@@ -142,6 +150,12 @@ function UserManagementTable() {
         </Stack>
       ),
       grow: 1,
+    },
+    {
+      name: "Vendor",
+      selector: (row) => (row.bookingAgentId ? agentCodes[row.bookingAgentId] || `#${row.bookingAgentId}` : "-"),
+      sortable: true,
+      minWidth: "100px",
     },
     {
       name: "Status",

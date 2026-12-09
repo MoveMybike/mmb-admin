@@ -7,6 +7,8 @@ import SideNavComponent from "./SideNavComponent";
 import { BOOKING_STATUS_BY_CODE } from "../constants/bookingStatus";
 import { logError } from "../utils/logError";
 import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams } from "./DateRangeFilter";
+import AgentFilterSelect from "./AgentFilterSelect";
+import { isVendorScopedAgent } from "../common/roles";
 
 function StatusBookingTable() {
   const { status } = useParams();
@@ -36,11 +38,18 @@ function StatusBookingTable() {
     setPage(1);
     setResetPager((r) => !r);
   };
+  // Agent / Channel filter (done on the server): '' all, 'ON' / 'OF', or a booking agent id.
+  const [agentFilter, setAgentFilter] = React.useState('');
+  const handleAgentFilterChange = (next) => {
+    setAgentFilter(next);
+    setPage(1);
+    setResetPager((r) => !r);
+  };
 
   const load = React.useCallback(() => {
     setLoading(true);
     setLoadError('');
-    userService.getBookingsByStatus(status, page - 1, perPage, dateParams) // backend pages are 0-based
+    userService.getBookingsByStatus(status, page - 1, perPage, dateParams, agentFilter) // backend pages are 0-based
       .then((result) => {
         if (Array.isArray(result)) {
           setServerPaged(false);
@@ -58,7 +67,7 @@ function StatusBookingTable() {
         setLoadError(getFriendlyErrorMessage(error, 'Unable to load bookings.'));
       })
       .finally(() => setLoading(false));
-  }, [status, page, perPage, dateParams]);
+  }, [status, page, perPage, dateParams, agentFilter]);
 
   React.useEffect(() => {
     load();
@@ -152,6 +161,11 @@ function StatusBookingTable() {
           <h5 className="mb-0">{title}</h5>
         </div>
         <DateRangeFilter value={dateFilter} onChange={handleDateFilterChange} />
+        {!isVendorScopedAgent() && (
+          <div style={{ marginBottom: 8 }}>
+            <AgentFilterSelect id="status-agent-filter" value={agentFilter} onChange={handleAgentFilterChange} />
+          </div>
+        )}
         {renderContent()}
       </div>
     </div>

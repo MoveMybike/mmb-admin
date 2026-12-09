@@ -42,12 +42,15 @@ const AddUserPopup = ({ user, label, onSaved }) => {
     mobilenum: "",
     password: "",
     fromCityId: "",
+    bookingAgentId: "",
   });
   const [roles, setRoles] = useState([]);
   const [isActive, setIsActive] = useState(true);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [cities, setCities] = useState([]);
+  const [agents, setAgents] = useState(null);
+  const isAgentRole = roles.includes("ROLE_BOOKING_AGENT");
 
   // Load the "From Location" city list once, the first time the dialog opens.
   useEffect(() => {
@@ -56,6 +59,14 @@ const AddUserPopup = ({ user, label, onSaved }) => {
       .then((res) => setCities(Array.isArray(res) ? res : res?.content || []))
       .catch((err) => logError("Failed to load cities", err));
   }, [open, cities.length]);
+
+  // The vendor list, once, when the Booking Agent role is ticked.
+  useEffect(() => {
+    if (!open || !isAgentRole || agents !== null) return;
+    userService.getAgents()
+      .then((res) => setAgents(Array.isArray(res) ? res : []))
+      .catch((err) => { logError("Failed to load booking agents", err); setAgents([]); });
+  }, [open, isAgentRole, agents]);
 
   const resetFromProps = () => {
     setForm({
@@ -66,6 +77,7 @@ const AddUserPopup = ({ user, label, onSaved }) => {
       mobilenum: user?.mobilenum || "",
       password: "",
       fromCityId: user?.fromCityId ?? user?.fromCity?.id ?? "",
+      bookingAgentId: user?.bookingAgentId ?? "",
     });
     setRoles(isEdit ? toRoleKeys(user?.roles) : []);
     setIsActive(isEdit ? String(user?.status).toUpperCase() === "Y" : true);
@@ -96,6 +108,7 @@ const AddUserPopup = ({ user, label, onSaved }) => {
       next.password = passwordProblem(form.password);
     if (roles.length === 0) next.roles = "Select at least one role";
     if (!form.fromCityId) next.fromCityId = "Select the user's city";
+    if (isAgentRole && !form.bookingAgentId) next.bookingAgentId = "Select the vendor this agent works for";
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -110,6 +123,8 @@ const AddUserPopup = ({ user, label, onSaved }) => {
       mobilenum: form.mobilenum,
       role: roles,
       fromCityId: form.fromCityId,
+      // Only a Booking Agent login is linked to a vendor (the server clears it for other roles).
+      ...(isAgentRole ? { bookingAgentId: form.bookingAgentId } : {}),
       status: isActive ? "Y" : "N",
       // Username and password are set only at creation and never change on edit.
       ...(isEdit
@@ -250,6 +265,26 @@ const AddUserPopup = ({ user, label, onSaved }) => {
             </FormGroup>
             {errors.roles && <span className="text-danger">{errors.roles}</span>}
           </Box>
+
+          {isAgentRole && (
+            <TextField
+              select fullWidth variant="standard" label="Booking Agent (vendor)" margin="normal"
+              value={form.bookingAgentId}
+              onChange={setField("bookingAgentId")}
+              error={!!errors.bookingAgentId}
+              helperText={errors.bookingAgentId
+                || (agents && agents.length === 0
+                  ? "No booking agents yet: add the vendor on the Booking Agents page first"
+                  : "Every booking this login makes is shown with the vendor's short code")}
+            >
+              <MenuItem value="" disabled>Select vendor</MenuItem>
+              {(agents || []).map((a) => (
+                <MenuItem key={a.id} value={a.id} disabled={a.status === "N" && a.id !== form.bookingAgentId}>
+                  {a.shortCode} - {a.name}{a.status === "N" ? " (inactive)" : ""}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
 
           <FormControlLabel
             sx={{ mt: 1 }}

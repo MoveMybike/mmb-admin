@@ -10,6 +10,8 @@ import { STATUS } from "../constants/bookingStatus";
 import { PAYMENT_STATUS, PAYMENT_DUE_STATUSES, normPaymentStatus } from "../constants/payment";
 import DateRangeFilter, { EMPTY_DATE_FILTER, dateFilterParams, defaultDateFilter } from "./DateRangeFilter";
 import SortSelect, { DEFAULT_SORT, sortParams } from "./SortSelect";
+import AgentFilterSelect from "./AgentFilterSelect";
+import { isVendorScopedAgent } from "../common/roles";
 
 function AllBookingTable() {
   const [bookdata, setBookdata] = React.useState();
@@ -60,6 +62,14 @@ function AllBookingTable() {
     setResetPager((r) => !r);
   };
 
+  // Agent / Channel filter (done on the server): '' all, 'ON' / 'OF', or a booking agent id.
+  const [agentFilter, setAgentFilter] = React.useState(searchParams.get('agent') || '');
+  const handleAgentFilterChange = (next) => {
+    setAgentFilter(next);
+    setPage(1);
+    setResetPager((r) => !r);
+  };
+
   // Sort order (done on the server, so it holds across pages).
   const [sort, setSort] = React.useState(DEFAULT_SORT);
   const sortRequest = React.useMemo(() => sortParams(sort), [sort]);
@@ -69,7 +79,7 @@ function AllBookingTable() {
     setResetPager((r) => !r);
   };
 
-  const fetchBookings = React.useCallback((pageNo, size, dir, dates, payment, order = {}) => {
+  const fetchBookings = React.useCallback((pageNo, size, dir, dates, payment, order = {}, agent = '') => {
     setLoading(true);
     setLoadError('');
     // backend pages are 0-based
@@ -77,7 +87,7 @@ function AllBookingTable() {
     const statuses = payment === PAYMENT_STATUS.UNPAID ? PAYMENT_DUE_STATUSES : undefined;
     // A just-added booking is pinned on top only in the default (newest created first) order.
     const defaultOrder = !order.sortBy;
-    userService.getAllBookings(pageNo - 1, size, dir, dates, payment, statuses, order)
+    userService.getAllBookings(pageNo - 1, size, dir, dates, payment, statuses, order, agent)
       .then((result) => {
         // Cancelled bookings are not listed here (they are on the status page).
         let rows = (result.content || []).filter((r) => r?.status !== STATUS.CN
@@ -85,7 +95,7 @@ function AllBookingTable() {
           && (!statuses || statuses.includes(r?.status)));
         const added = pendingNewBooking.current;
         pendingNewBooking.current = null;
-        if (added && defaultOrder && pageNo === 1 && !rows.some((r) => r.id === added.id)
+        if (added && defaultOrder && !agent && pageNo === 1 && !rows.some((r) => r.id === added.id)
             && (!payment || normPaymentStatus(added.paymentStatus) === payment)
             && (!statuses || statuses.includes(added.status))) {
           rows = [added, ...rows];
@@ -102,8 +112,8 @@ function AllBookingTable() {
   }, []);
 
   React.useEffect(() => {
-    fetchBookings(page, perPage, direction, dateParams, paymentFilter, sortRequest);
-  }, [user?.jwt, page, perPage, direction, dateParams, paymentFilter, sortRequest, fetchBookings]);
+    fetchBookings(page, perPage, direction, dateParams, paymentFilter, sortRequest, agentFilter);
+  }, [user?.jwt, page, perPage, direction, dateParams, paymentFilter, sortRequest, agentFilter, fetchBookings]);
 
   const handlePageChange = (newPage) => {
     setPage(newPage);
@@ -133,14 +143,14 @@ function AllBookingTable() {
         : null;
     setResetPager((r) => !r);
     if (page !== 1) setPage(1); // the page change triggers the reload
-    else fetchBookings(1, perPage, direction, dateParams, paymentFilter, sortRequest);
+    else fetchBookings(1, perPage, direction, dateParams, paymentFilter, sortRequest, agentFilter);
   };
   const renderContent = () => {
     if (loadError) {
       return (
         <div className="alert alert-danger d-flex justify-content-between align-items-center" role="alert">
           <span>{loadError}</span>
-          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchBookings(page, perPage, direction, dateParams, paymentFilter, sortRequest)}>
+          <button className="btn btn-sm btn-outline-danger" onClick={() => fetchBookings(page, perPage, direction, dateParams, paymentFilter, sortRequest, agentFilter)}>
             Retry
           </button>
         </div>
@@ -176,8 +186,10 @@ function AllBookingTable() {
       </div>
       <div className='col-md-10'>
         <DateRangeFilter value={dateFilter} onChange={handleDateFilterChange} />
-        <div style={{ marginBottom: 8 }}>
+        <div className="d-flex flex-wrap align-items-end" style={{ marginBottom: 8, gap: 16 }}>
           <SortSelect id="booking-sort" value={sort} onChange={handleSortChange} />
+          {/* Agent logins only see their own vendor's bookings, so the filter is for everyone else. */}
+          {!isVendorScopedAgent() && <AgentFilterSelect value={agentFilter} onChange={handleAgentFilterChange} />}
         </div>
         {paymentFilter && (
           <div style={{ marginBottom: 8 }}>

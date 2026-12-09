@@ -13,7 +13,9 @@ import Profile from "./components/profile.component";
 import AuthVerify from "./common/auth-verify";
 import EventBus from "./common/EventBus";
 import RequireAuth from "./common/RequireAuth";
-import { canSeeEnquiries, canSeeMasterData, canManageUsers, primaryRoleLabel } from "./common/roles";
+import {
+  canSeeEnquiries, canSeeMasterData, canManageUsers, canManageAgents, canSeeCommission, primaryRoleLabel,
+} from "./common/roles";
 import AllBookingTable from "./components/AllBookingTable";
 import StatusBookingTable from "./components/StatusBookingTable";
 import FromCityDataTable from "./components/FromCityDataTable";
@@ -24,6 +26,8 @@ import ToCityDataTable from "./components/ToCityDataTable";
 import PriceDataTable from "./components/PriceDataTable";
 import UserManagementTable from "./components/UserManagementTable";
 import LoginActivity from "./components/LoginActivity";
+import BookingAgentsTable from "./components/BookingAgentsTable";
+import CommissionPage from "./components/CommissionPage";
 
 class App extends Component {
   constructor(props) {
@@ -126,6 +130,8 @@ class App extends Component {
             <Route path="/fromCities" element={<RequireAuth allow={canSeeMasterData}><FromCityDataTable /></RequireAuth>} />
             <Route path="/toCities" element={<RequireAuth allow={canSeeMasterData}><ToCityDataTable /></RequireAuth>} />
             <Route path="/prices" element={<RequireAuth allow={canSeeMasterData}><PriceDataTable /></RequireAuth>} />
+            <Route path="/agents" element={<RequireAuth allow={canManageAgents}><BookingAgentsTable /></RequireAuth>} />
+            <Route path="/commission" element={<RequireAuth allow={canSeeCommission}><CommissionPage /></RequireAuth>} />
             <Route path="/users" element={<RequireAuth allow={canManageUsers}><UserManagementTable /></RequireAuth>} />
             <Route path="/login-activity" element={<RequireAuth allow={canManageUsers}><LoginActivity /></RequireAuth>} />
 

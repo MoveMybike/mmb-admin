@@ -25,7 +25,8 @@ import { ALL_BOOKING_STATUSES, BOOKING_EXTRA_STATUSES, STATUS, getBookingStatus 
 import { QRCodeSVG } from 'qrcode.react';
 import { UPI_ID, UPI_PAYEE_NAME, UPI_PAYMENT_NOTE, upiPaymentLink } from '../constants/upi';
 import { PAYMENT_STATUS, PAYMENT_MODE, PAYMENT_MODES, normPaymentStatus, normPaymentMode, isPaid, paymentModeLabel, paymentText } from '../constants/payment';
-import { bookingChannelLabel, bookingChannelColor } from '../constants/bookingChannel';
+import AgentChannel, { agentChannelText, agentChannelLongText, CommissionStatusChip, commissionStatusOf } from './AgentChannel';
+import { canSeeCommission, isVendorScopedAgent } from '../common/roles';
 import CountBadge from './CountBadge';
 import { logError } from "../utils/logError";
 import { fromAddressText, toAddressText } from "../utils/address";
@@ -67,15 +68,21 @@ const DOOR_DELIVERY = 208; // Station delivery: 207 / 209
 const isDoorPickup = (row) => Number(row?.pickupType) === DOOR_PICKUP;
 const isDoorDelivery = (row) => Number(row?.deliveryType) === DOOR_DELIVERY;
 
+// Statuses a booking agent may not set (the backend refuses them too).
+const AGENT_BLOCKED_STATUSES = [STATUS.DL, STATUS.CL];
+
 // Statuses the signed-in user may move this booking to (role and flow rules; the current one excluded).
 const allowedNextStatuses = (row) => {
   if (!row) return [];
   const admin = isAdminUser();
   const cityManagerOnly = isCityManagerOnlyUser();
   const operatorOnly = isOperatorOnlyUser();
+  const agentOnly = isVendorScopedAgent();
   const currentOrder = getBookingStatus(row.status).order;
   return ALL_BOOKING_STATUSES.filter(({ code, order }) => {
     if (code === row.status) return false;
+    // Booking agents cannot mark a booking Delivered or Completed (Closed).
+    if (agentOnly && AGENT_BLOCKED_STATUSES.includes(code)) return false;
     if (cityManagerOnly && !CITY_MANAGER_APPROVE_CODES.includes(code)) return false;
     // Operators only move a booking forward: show statuses after the current one.
     if (operatorOnly && currentOrder !== undefined && order <= currentOrder) return false;
@@ -190,6 +197,8 @@ const OrderView = ({
   const [creatorFilter, setCreatorFilter] = useState(CREATOR_ANY);
   const [formCityData, setFdata] = useState([]);
   const [toCityData, setTdata] = useState([]);
+  // Commission column / details: Admin, Operator and agent logins (the server sends only what they may see).
+  const showCommission = canSeeCommission();
 
   // Audit columns are hidden by default; users can turn them on via the gear menu.
   const AUDIT_COLUMNS = ['Created Date', 'Created By', 'Last Updated Date', 'Last Updated By'];
@@ -454,13 +463,23 @@ const OrderView = ({
       minWidth: '130px',
     },
     {
-      name: 'Channel',
-      cell: row => (bookingChannelLabel(row.bookingChannel) ? (
-        <Chip size="small" variant="outlined" label={bookingChannelLabel(row.bookingChannel)}
-          color={bookingChannelColor(row.bookingChannel)} />
-      ) : '-'),
-      minWidth: '110px',
+      // The booking agent's short code (KCG, BZA, INTLIZEN …), or Online / Offline when there is none.
+      name: 'Agent / Channel',
+      selector: row => agentChannelText(row),
+      cell: row => <AgentChannel row={row} />,
+      sortable: true,
+      minWidth: '130px',
     },
+    // Commission: only sent by the server to Admin / Operator and the vendor's own agent logins.
+    ...(showCommission ? [{
+      name: 'Commission',
+      cell: row => (row.agentCommission != null ? (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {rupees(row.agentCommission)} <CommissionStatusChip code={row.commissionStatus} />
+        </span>
+      ) : '-'),
+      minWidth: '170px',
+    }] : []),
     {
       name: 'Created Date',
       selector: row => formatDate(row.createDate),
@@ -720,7 +739,15 @@ const OrderView = ({
         {data.paymentTransactionId && (
           <DetailRow label="Transaction ID"><b>{data.paymentTransactionId}</b></DetailRow>
         )}
-        <DetailRow label="Channel"><b>{bookingChannelLabel(data.bookingChannel) || '-'}</b></DetailRow>
+        <DetailRow label="Agent / Channel"><b>{agentChannelLongText(data) || '-'}</b></DetailRow>
+        {showCommission && data.agentCommission != null && (
+          <DetailRow label="Commission">
+            <b>{rupees(data.agentCommission)}</b>{' '}
+            ({commissionStatusOf(data.commissionStatus)?.label || '-'}
+            {data.commissionPaidOn ? `, paid ${formatDate(data.commissionPaidOn)}` : ''}
+            {data.commissionPaidRef ? `, ref ${data.commissionPaidRef}` : ''})
+          </DetailRow>
+        )}
       </DetailPanel>
     )
   };
@@ -771,7 +798,12 @@ const OrderView = ({
     { header: 'Total', value: (r) => r.priceDetails?.totalCharges ?? r.totalCharges },
     { header: 'Payment Status', value: (r) => (isPaid(r) ? 'Paid' : 'Unpaid') },
     { header: 'Payment Mode', value: (r) => (isPaid(r) ? paymentModeLabel(r.paymentMode) : '') },
-    { header: 'Channel', value: (r) => bookingChannelLabel(r.bookingChannel) },
+    { header: 'Agent / Channel', value: (r) => agentChannelText(r) },
+    { header: 'Agent Name', value: (r) => r.bookingAgentName },
+    ...(showCommission ? [
+      { header: 'Commission (Rs)', value: (r) => r.agentCommission },
+      { header: 'Commission Status', value: (r) => commissionStatusOf(r.commissionStatus)?.label },
+    ] : []),
     { header: 'Created Date', value: (r) => formatDate(r.createDate) },
     { header: 'Created By', value: (r) => r.createdBy },
     { header: 'Last Updated Date', value: (r) => formatDate(r.lastUpdateDate) },

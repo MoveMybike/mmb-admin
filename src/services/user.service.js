@@ -37,6 +37,12 @@ class UserService {
     return post('addtocity', data);
   }
 
+  // The signed-in user's profile: { username, firstname, lastname, email, mobilenum, fromLocation,
+  // roles, status, bookingAgentId, bookingAgentCode, bookingAgentName }.
+  getMyProfile() {
+    return get('me');
+  }
+
   getUserBoard() {
     return axios.get(API_URL + 'user', { headers: authHeader() });
   }
@@ -56,10 +62,13 @@ class UserService {
   // paymentStatus: optional 'UN' (pending, incl. no status) or 'PD' (paid); filtered on the server.
   // statuses: optional booking status codes to narrow the list to, e.g. ['DL', 'CL'].
   // sort: optional { sortBy: 'bookingDate'|'createDate', sortDir: 'asc'|'desc' }; done on the server.
-  getAllBookings(page = 0, size = 50, direction = "FROM", dateParams = {}, paymentStatus, statuses, sort = {}){
+  // agent: optional Agent / Channel filter - a booking agent id, 'ON' (Online, no agent) or
+  // 'OF' (Offline, no agent); filtered on the server.
+  getAllBookings(page = 0, size = 50, direction = "FROM", dateParams = {}, paymentStatus, statuses, sort = {}, agent){
     const params = { page, size, direction, ...dateParams, ...sort };
     if (paymentStatus) params.paymentStatus = paymentStatus;
     if (statuses?.length) params.status = statuses.join(',');
+    if (agent) params.agent = agent;
     return get('getAllBooking', params);
   }
   // view: 'open' (default) asks the server to leave out converted enquiries (status CV);
@@ -183,11 +192,39 @@ class UserService {
 
   // page (0-based) and size are sent for server-side paging; a backend that does not page yet
   // ignores them and returns the full list.
-  getBookingsByStatus(bookingStatus, page, size, dateParams = {}){
+  getBookingsByStatus(bookingStatus, page, size, dateParams = {}, agent){
     const params = { bookingStatus, ...dateParams };
     if (page !== undefined) params.page = page;
     if (size !== undefined) params.size = size;
+    if (agent) params.agent = agent;
     return get('getBookingByStatus', params);
+  }
+
+  // ---- Booking agents (vendors) and commission --------------------------------------
+  // GET agents -> [{ id, shortCode, name, status, cityId, ... }] (contact, commissionAmount and
+  // counts only for Admin / Operator).
+  getAgents(){
+    return get('agents');
+  }
+  // body: { shortCode, name, cityId, contactPerson, mobile, email, gstin, commissionAmount, status }
+  addAgent(data){
+    return post('agents', data);
+  }
+  updateAgent(id, data){
+    return put(`agents/${encodeURIComponent(id)}`, data);
+  }
+  // filters: { agentId, status: 'PE'|'ER'|'NA'|'PD', fromDate, toDate, dateField }
+  // -> { page: { content: [...], totalCount, ... }, totals: { PE: {count, amount}, ER: ..., NA: ..., PD: ... } }
+  getCommissions(filters = {}, page = 0, size = 100){
+    const params = { page, size };
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') params[k] = v;
+    });
+    return get('commissions', params);
+  }
+  // body: { bookingIds: [..], paidOn: 'YYYY-MM-DD', reference } -> { paidCount }
+  payCommissions(data){
+    return post('commissions/pay', data);
   }
 
   convertBooking(formData,enqId){

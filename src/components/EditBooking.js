@@ -9,6 +9,9 @@ import { getFriendlyErrorMessage } from "../services/setup-interceptors";
 import { ALL_BOOKING_STATUSES } from "../constants/bookingStatus";
 import { logError } from "../utils/logError";
 import { fromAddressText, toAddressText, ADDRESS_MAX } from "../utils/address";
+import { isAdmin, isAdminOrOperator } from "../common/roles";
+import { loadAgentsOnce } from "./AgentFilterSelect";
+import { agentChannelLongText, CommissionStatusChip } from "./AgentChannel";
 import "../App.css";
 
 const PICKUP_OPTIONS = { 201: "Station", 202: "Door" };
@@ -50,6 +53,7 @@ const FIELD_TAB = {
   fromLocation: 0, toLocation: 0, bookingDate: 0,
   bikeNumber: 1, bikeCC: 1,
   [FROM_ADDRESS_KEY]: 2, [TO_ADDRESS_KEY]: 2,
+  agentCommission: 3,
   ...Object.fromEntries(ALL_PRICE_FIELDS.map(([k]) => [k, 3])),
 };
 
@@ -61,6 +65,7 @@ const CHANGE_LABELS = {
   damageScheme: 'Damage Scheme', assureScheme: 'Assure Scheme',
   doorPickup: 'Pickup Type', doorDelivery: 'Delivery Type',
   fromAdress: 'Pickup Address', toAdress: 'Delivery Address', reason: 'Reason',
+  bookingAgentId: 'Booking Agent', agentCommission: 'Commission',
 };
 
 // Deep-ish clone so edits don't mutate the table row until save succeeds.
@@ -121,7 +126,8 @@ const initialContactCustomerDelivery = (row) =>
   Number(row.deliveryType) === DOOR_DELIVERY && !toAddressText(row.toAdress);
 
 // Builds the BookingEditRequest body (only what changed) plus a summary of the changes.
-const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery }) => {
+// autoRate: the commission rate of the agent just picked (filled into the form automatically).
+const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery, autoRate }) => {
   const isDoorPickup = Number(form.pickupType) === DOOR_PICKUP;
   const isDoorDelivery = Number(form.deliveryType) === DOOR_DELIVERY;
   // Only a Door <-> Station switch is a change; station codes differ between older and newer bookings.
@@ -154,7 +160,21 @@ const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery }) =
     toAdress: isDoorDelivery && !contactCustomerDelivery
       ? changedAddress(form.toAdress?.[TO_ADDRESS_KEY], toAddressText(row.toAdress), TO_ADDRESS_KEY) : null,
     priceDetails: null,
+    // Booking agent: 0 = no agent. Commission: sent only when changed by hand (a new agent's own rate
+    // is applied by the server, so picking an agent alone needs no reason).
+    bookingAgentId: null,
+    agentCommission: null,
   };
+
+  const agentBefore = row.bookingAgentId ? String(row.bookingAgentId) : '';
+  const agentAfter = form.bookingAgentId ? String(form.bookingAgentId) : '';
+  const agentChanged = agentAfter !== agentBefore;
+  if (agentChanged) payload.bookingAgentId = agentAfter ? Number(agentAfter) : 0;
+  const commissionAfter = norm(form.agentCommission);
+  const commissionIsAutoRate = agentChanged && commissionAfter === norm(autoRate);
+  if (agentAfter && commissionAfter !== '' && commissionAfter !== norm(row.agentCommission) && !commissionIsAutoRate) {
+    payload.agentCommission = Number(commissionAfter);
+  }
 
   const priceChanged = ALL_PRICE_FIELDS.some(
     ([k]) => priceValue(form.priceDetails?.[k]) !== priceValue(row.priceDetails?.[k]));
@@ -180,7 +200,8 @@ const buildPayload = (form, row, { contactCustomer, contactCustomerDelivery }) =
     pickupChanged,
     deliveryChanged,
     // Changes that affect money or schedule must say why.
-    needsReason: priceChanged || routeOrServiceChanged || payload.bookingDate !== null,
+    needsReason: priceChanged || routeOrServiceChanged || payload.bookingDate !== null
+      || payload.agentCommission !== null,
   };
 };
 
@@ -227,7 +248,24 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
   const toCityNames = useMemo(
     () => [...new Set((toCities || []).map((c) => c.location).filter(Boolean))], [toCities]);
 
-  const summary = buildPayload(form, row, { contactCustomer, contactCustomerDelivery });
+  // Booking agent and commission: Admin / Operator change the agent, only Admin the commission.
+  // Neither can change once the commission has been paid.
+  const canPickAgent = isAdminOrOperator();
+  const canEditCommission = isAdmin();
+  const commissionPaid = Boolean(row.commissionPaidOn);
+  const [agents, setAgents] = useState([]);
+  const [autoRate, setAutoRate] = useState(null);
+  useEffect(() => {
+    if (open && canPickAgent) loadAgentsOnce().then(setAgents);
+  }, [open, canPickAgent]);
+  const handleAgentChange = (value) => {
+    const agent = agents.find((a) => String(a.id) === String(value));
+    const rate = agent ? String(agent.commissionAmount ?? 0) : '';
+    setAutoRate(agent ? rate : null);
+    setForm((f) => ({ ...f, bookingAgentId: value || null, agentCommission: agent ? rate : null }));
+  };
+
+  const summary = buildPayload(form, row, { contactCustomer, contactCustomerDelivery, autoRate });
   const hasChanges = summary.changes.length > 0;
   // The customer email is only for price or booking date changes (a route or service type change
   // changes the price too). The server sends it only if the total or the date really changed.
@@ -284,6 +322,7 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
 
   const handleOpen = () => {
     setForm(cloneBooking(row));
+    setAutoRate(null);
     setErrors({});
     setFormError('');
     setSaveError('');
@@ -549,7 +588,8 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
         <DialogContent className="mt-2">
           {isTerminal && (
             <Alert severity="warning" sx={{ mb: 1 }}>
-              This booking is {statusLabel(row.status)} and can no longer be edited. You can still record a reason.
+              This booking is {statusLabel(row.status)} and can no longer be edited. You can still record a reason
+              {canPickAgent ? ' and change the booking agent / commission (Price Details tab)' : ''}.
             </Alert>
           )}
           {!isTerminal && !canEditRoute && (
@@ -689,6 +729,53 @@ const EditBooking = ({ row, onUpdated, fromCities = [], toCities = [] }) => {
               <div className="text-muted" style={{ fontSize: 12 }}>
                 The server calculates the final tax and total when you save.
               </div>
+            </div>
+
+            {/* Booking agent and its commission (not part of the customer's price). */}
+            <div className="col-12 mt-2"><b>Booking Agent &amp; Commission</b></div>
+            {commissionPaid && (
+              <div className="col-12">
+                <Alert severity="info" sx={{ py: 0 }}>
+                  Commission paid on {row.commissionPaidOn}
+                  {row.commissionPaidRef ? ` (ref ${row.commissionPaidRef})` : ''}: the agent and commission are locked.
+                </Alert>
+              </div>
+            )}
+            <div className="form-group col-md-6">
+              {canPickAgent ? (
+                <TextField select fullWidth variant="standard" margin="normal" label="Booking Agent"
+                  value={form.bookingAgentId ? String(form.bookingAgentId) : ''} disabled={commissionPaid}
+                  onChange={(e) => handleAgentChange(e.target.value)}
+                  helperText="Picking an agent applies its commission rate">
+                  <MenuItem value="">None (Online / Offline)</MenuItem>
+                  {agents.filter((a) => a.status !== 'N' || String(a.id) === String(row.bookingAgentId)).map((a) => (
+                    <MenuItem key={a.id} value={String(a.id)}>{a.shortCode} - {a.name}</MenuItem>
+                  ))}
+                </TextField>
+              ) : (
+                <TextField fullWidth variant="standard" margin="normal" label="Booking Agent / Channel"
+                  value={agentChannelLongText(row) || '-'} disabled />
+              )}
+            </div>
+            <div className="form-group col-md-6">
+              {form.bookingAgentId ? (
+                <TextField fullWidth variant="standard" margin="normal" label="Commission for this booking"
+                  value={form.agentCommission ?? ''} disabled={!canEditCommission || commissionPaid}
+                  InputProps={{
+                    ...rupee,
+                    endAdornment: row.commissionStatus && String(form.bookingAgentId) === String(row.bookingAgentId)
+                      ? <InputAdornment position="end"><CommissionStatusChip code={row.commissionStatus} /></InputAdornment>
+                      : null,
+                  }}
+                  inputProps={{ inputMode: 'numeric', maxLength: 6 }}
+                  onChange={(e) => setField('agentCommission', e.target.value.replace(/\D/g, ''))}
+                  helperText={canEditCommission
+                    ? 'Change only for a special case: a reason is required'
+                    : 'Set by the admin'}
+                  {...fieldError('agentCommission')} />
+              ) : (
+                <div className="text-muted" style={{ fontSize: 13, marginTop: 28 }}>No commission: no booking agent.</div>
+              )}
             </div>
           </TabPanel>
 
